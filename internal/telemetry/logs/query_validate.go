@@ -292,14 +292,10 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 
 		switch stageType {
 		case "filter":
-			fields := make(map[string]struct{})
-			collectMandatoryCanonicalNumericRegexFields(stage["query"], fields)
-			for field := range fields {
-				numericSafeFields[field] = struct{}{}
-			}
+			telemetry.CollectCanonicalNumericRegexFields(stage["query"], numericSafeFields)
 			continue
 		case "parse":
-			invalidateParsedNumericFields(stage, numericSafeFields)
+			telemetry.InvalidateProducedFields(stage, numericSafeFields)
 			continue
 		}
 
@@ -329,7 +325,7 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 				if !isStringBackedAlias && (isGrouped || !isStringBackedLogField(field)) {
 					continue
 				}
-				if baseName != "$quantile" && baseName != "$quantile_exact" {
+				if !telemetry.IsNumericGatedFunction(baseName) {
 					if !isGrouped && isBuiltInStringLogField(field) {
 						return newLogValidationError(LogValidationInvalidField, fieldPath, fmt.Sprintf("%s field %q at %s is a built-in string field and cannot be used by a numeric aggregate; use a numeric attribute or parsed numeric field instead", name, field, fieldPath))
 					}
@@ -341,8 +337,8 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 				if isBuiltInStringAlias || (!isGrouped && isBuiltInStringLogField(field)) {
 					return newLogValidationError(
 						LogValidationInvalidField,
-						functionPath+"."+name+"[1]",
-						fmt.Sprintf("%s field %q at %s is a built-in string field and cannot be aggregated as a quantile; use a numeric attribute or parsed numeric field instead", name, field, functionPath+"."+name+"[1]"),
+						fieldPath,
+						fmt.Sprintf("%s field %q at %s is a built-in string field and cannot be aggregated as a quantile; use a numeric attribute or parsed numeric field instead", name, field, fieldPath),
 					)
 				}
 				if _, ok := numericSafeFields[field]; ok {
@@ -350,10 +346,10 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 				}
 				return newLogValidationError(
 					LogValidationInvalidField,
-					functionPath+"."+name+"[1]",
+					fieldPath,
 					fmt.Sprintf(
 						"%s field %q at %s requires a preceding numeric $regex after the last parse that can produce it; use the canonical anchored numeric $regex shown: {\"$regex\":[%q,\"^[0-9]+(?:\\\\.[0-9]+)?$\"]}",
-						name, field, functionPath+"."+name+"[1]", field,
+						name, field, fieldPath, field,
 					),
 				)
 			}
@@ -415,7 +411,6 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 		numericSafeFields = nextNumericSafeFields
 		aggregateOutputs = telemetry.CollectAggregateOutputAliases(stages, stageIndex+1)
 	}
-
 	return nil
 }
 
@@ -436,83 +431,8 @@ func isBuiltInStringLogField(field string) bool {
 	return field == "Body" || field == "ServiceName" || field == "SeverityText"
 }
 
-func invalidateParsedNumericFields(stage map[string]interface{}, numericSafeFields map[string]struct{}) {
-	parser, _ := stage["parser"].(string)
-	labels, labelsDeclared := stage["labels"].(map[string]interface{})
-
-	if (parser == "json" || parser == "logfmt") && (!labelsDeclared || len(labels) == 0) {
-		for field := range numericSafeFields {
-			if strings.HasPrefix(field, "attributes['") {
-				delete(numericSafeFields, field)
-			}
-		}
-		return
-	}
-
-	for source, rawAlias := range labels {
-		delete(numericSafeFields, attributeFieldRef(source))
-		if alias, ok := rawAlias.(string); ok {
-			delete(numericSafeFields, attributeFieldRef(alias))
-		}
-	}
-	if parser == "regexp" {
-		pattern, _ := stage["pattern"].(string)
-		for _, match := range namedCapturePattern.FindAllStringSubmatch(pattern, -1) {
-			delete(numericSafeFields, attributeFieldRef(match[1]))
-		}
-	}
-}
-
 func attributeFieldRef(name string) string {
 	return fmt.Sprintf("attributes['%s']", name)
-}
-
-// collectMandatoryCanonicalNumericRegexFields records only positive canonical
-// regex conditions that every matching row must satisfy. A regex beneath $or
-// or $not is not a numeric guard; nested $and conditions remain mandatory.
-func collectMandatoryCanonicalNumericRegexFields(node interface{}, fields map[string]struct{}) {
-	switch typed := node.(type) {
-	case map[string]interface{}:
-		for operator, raw := range typed {
-			if operator == "$regex" {
-				args, ok := raw.([]interface{})
-				if !ok || len(args) != 2 {
-					continue
-				}
-				field, fieldOK := args[0].(string)
-				pattern, patternOK := args[1].(string)
-				if fieldOK && patternOK && isCanonicalNumericRegex(pattern) {
-					fields[field] = struct{}{}
-				}
-				continue
-			}
-			if operator == "$and" {
-				collectMandatoryCanonicalNumericRegexFields(raw, fields)
-			}
-		}
-	case []interface{}:
-		for _, item := range typed {
-			collectMandatoryCanonicalNumericRegexFields(item, fields)
-		}
-	}
-}
-
-func isCanonicalNumericRegex(pattern string) bool {
-	pattern = strings.TrimSpace(pattern)
-	// Deliberately accept only these canonical anchored shapes. Equivalent exotic
-	// forms are rejected so alternation, literals, or broad classes cannot bypass
-	// the numeric guard.
-	switch pattern {
-	case `^[0-9]+$`,
-		`^[0-9]+(?:\.[0-9]+)?$`,
-		`^-?[0-9]+$`,
-		`^-?[0-9]+(?:\.[0-9]+)?$`,
-		`^[+-]?[0-9]+$`,
-		`^[+-]?[0-9]+(?:\.[0-9]+)?$`:
-		return true
-	default:
-		return false
-	}
 }
 
 func validateParseStage(stage map[string]interface{}, stagePath string) error {

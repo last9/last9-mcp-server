@@ -1154,6 +1154,10 @@ func TestSanitizeTraceJSONQuery_GroupByNormalization(t *testing.T) {
 	t.Run("unwraps outer-quoted and raw ClickHouse map keys in aggregate groupby", func(t *testing.T) {
 		stages := []map[string]interface{}{
 			{
+				"type":  "filter",
+				"query": map[string]interface{}{"$regex": []interface{}{"attributes['latency_ms']", `^[0-9]+$`}},
+			},
+			{
 				"type": "aggregate",
 				"aggregates": []interface{}{
 					map[string]interface{}{
@@ -1190,11 +1194,11 @@ func TestSanitizeTraceJSONQuery_GroupByNormalization(t *testing.T) {
 			"attributes['server.address']":        "dest",
 			"ServiceName":                         "service",
 		}
-		if got := stages[0]["groupby"]; !reflect.DeepEqual(got, wantGroupBy) {
+		if got := stages[1]["groupby"]; !reflect.DeepEqual(got, wantGroupBy) {
 			t.Fatalf("groupby mismatch:\n got: %#v\nwant: %#v", got, wantGroupBy)
 		}
 
-		aggregates := stages[0]["aggregates"].([]interface{})
+		aggregates := stages[1]["aggregates"].([]interface{})
 		qFn := aggregates[1].(map[string]interface{})["function"].(map[string]interface{})
 		if got := qFn["$quantile"].([]interface{})[1]; got != "attributes['latency_ms']" {
 			t.Fatalf("quantile field not unwrapped: got %#v", got)
