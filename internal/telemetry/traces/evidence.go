@@ -4,21 +4,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sync"
+
+	jsonschema "github.com/google/jsonschema-go/jsonschema"
+
+	"last9-mcp/contracts"
 )
 
 // A body carrying this must satisfy contracts/investigation-evidence-v1.schema.json.
 const investigationEvidenceVersion = "investigation-evidence/v1"
 
-// Evidence bodies are forwarded verbatim, so a payload that is not the promised
-// envelope would have the model reasoning over fields that do not exist.
-func checkEvidenceContract(body []byte, analysisVersion string) error {
-	_, err := readEvidenceEnvelope(body, analysisVersion)
-	return err
-}
-
-// readEvidenceEnvelope returns the body's top-level fields once its versions
-// match. Keys are read exactly: a struct decode would also accept
-// "CONTRACT_VERSION", which a client reading "contract_version" never sees.
+// readEvidenceEnvelope returns the top-level fields of a body that is forwarded
+// verbatim, once it is schema-valid. Keys are read exactly: a struct decode would
+// also accept "CONTRACT_VERSION", which a client reading "contract_version" never sees.
 func readEvidenceEnvelope(body []byte, analysisVersion string) (map[string]json.RawMessage, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(body, &top); err != nil {
@@ -35,7 +33,43 @@ func readEvidenceEnvelope(body []byte, analysisVersion string) (map[string]json.
 			return nil, newTraceInvalidResponseError(fmt.Errorf("expected %s %q, got %q", key, want, got))
 		}
 	}
+	if err := validateEvidenceSchema(body); err != nil {
+		return nil, newTraceInvalidResponseError(err)
+	}
 	return top, nil
+}
+
+var (
+	evidenceSchema          = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveSchema(contracts.InvestigationEvidenceV1Schema) })
+	deviationDataSchema     = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveSchema(contracts.TraceAttributeDeviationsV1Schema) })
+	waterfallResponseSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveSchema(contracts.TraceWaterfallV1Schema) })
+)
+
+func resolveSchema(body []byte) (*jsonschema.Resolved, error) {
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(body, &schema); err != nil {
+		return nil, err
+	}
+	return schema.Resolve(nil)
+}
+
+// validateEvidenceSchema holds the whole envelope, nested fields and array items
+// included, to the published schema. Map keys match exactly, and checkUniqueKeys
+// has already ruled out a duplicate shadowing the value validated here.
+func validateEvidenceSchema(body []byte) error {
+	return validateSchema(evidenceSchema, body)
+}
+
+func validateSchema(resolve func() (*jsonschema.Resolved, error), body []byte) error {
+	schema, err := resolve()
+	if err != nil {
+		return fmt.Errorf("contract schema: %w", err)
+	}
+	var instance any
+	if err := json.Unmarshal(body, &instance); err != nil {
+		return err
+	}
+	return schema.Validate(instance)
 }
 
 // checkUniqueKeys fails on any object repeating a key. encoding/json keeps the

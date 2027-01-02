@@ -27,6 +27,8 @@ type windowData struct {
 	p95      map[string]float64
 }
 
+var evidenceWindow = map[string]any{"start": "2026-07-15T08:00:00Z", "end": "2026-07-15T08:15:00Z", "boundary": "half-open"}
+
 // fakeLast9 serves analyze_change_impact's calls. Instant queries evaluated at
 // or before the change answer for the baseline window, later ones for the after
 // window; range queries serve band oldest first, one point per step.
@@ -82,17 +84,65 @@ func (f *fakeLast9) serve(t *testing.T) *httptest.Server {
 		case "alerts":
 			_ = json.NewEncoder(w).Encode(alerting.AlertsResponse{AlertRules: f.alerts})
 		case "trace_deviations":
+			deviations, warnings := f.rankedTraceDeviations(t, body)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"contract_version": "investigation-evidence/v1",
 				"analysis_version": "trace-attribute-deviations/v1",
-				"evidence":         map[string]any{"warnings": []string{"candidate_limit_reached"}},
-				"data":             map[string]any{"deviations": f.traceDeviations},
+				"request": map[string]any{
+					"scope":            map[string]any{"service_name": "checkout", "environment": "production"},
+					"requested_window": evidenceWindow, "effective_window": evidenceWindow,
+				},
+				"evidence": map[string]any{
+					"partial": false, "truncated": false, "warnings": warnings,
+					"provenance": map[string]any{"source": "trace-analytics", "observed_at": "2026-07-15T08:16:00Z"},
+				},
+				"interpretation": map[string]any{
+					"evidence_quality": "medium", "claim_type": "correlation", "summary": "", "limitations": []string{},
+				},
+				"data": map[string]any{"deviations": producerDeviations(deviations)},
 			})
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
+}
+
+// rankedTraceDeviations follows the trace service's v1 limit rules: it returns
+// at most five values, and warns only when more than five qualify under the
+// requested limit.
+func (f *fakeLast9) rankedTraceDeviations(t *testing.T, body []byte) ([]traces.AttributeDeviation, []string) {
+	var req struct {
+		Limits struct {
+			MaximumRankedResults int `json:"maximum_ranked_results"`
+		} `json:"limits"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Errorf("decode trace deviations body: %v", err)
+	}
+	deviations, warnings := f.traceDeviations, []string{"candidate_limit_reached"}
+	if len(deviations) > req.Limits.MaximumRankedResults {
+		deviations = deviations[:req.Limits.MaximumRankedResults]
+	}
+	if len(deviations) > 5 {
+		deviations = deviations[:5]
+		warnings = append(warnings, "ranked_result_limit_reduced_to_five")
+	}
+	return deviations, warnings
+}
+
+// producerDeviations fills in the fields the trace service always emits but
+// AttributeDeviation does not decode, so the relay's deviations schema accepts them.
+func producerDeviations(deviations []traces.AttributeDeviation) []map[string]any {
+	out := make([]map[string]any, 0, len(deviations))
+	for _, d := range deviations {
+		out = append(out, map[string]any{
+			"attribute": d.Attribute, "value": d.Value, "target_count": d.TargetCount, "control_count": d.ControlCount,
+			"target_share": 0.5, "control_share": 0.5, "percentage_point_delta": d.PercentagePointDelta, "ratio": nil,
+			"direction": "target", "score": d.PercentagePointDelta, "rank": d.Rank, "interpretation": d.Interpretation,
+		})
+	}
+	return out
 }
 
 func routeOf(path string) string {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -28,32 +30,36 @@ const (
 // Request bounds, mirroring the endpoint's v1 limits so bad values fail here by name.
 const (
 	deviationMaxCandidates        = 8
-	deviationRankedResultsDefault = 10
+	deviationRankedResultsDefault = 5
 	deviationRankedResultsMax     = 10
+	deviationReturnedResultsMax   = 5
 	deviationMinimumCohortDefault = 100
 	deviationMinimumCohortMin     = 20
 	deviationValueSupportDefault  = 20
 	deviationValueSupportMin      = 10
 	deviationLookbackMaxMinutes   = 15
+	deviationMaxResponseBodyBytes = 4 << 20
 )
 
 type GetTraceAttributeDeviationsArgs struct {
-	ComparisonMode      string                   `json:"comparison_mode" jsonschema:"(Required) Cohort comparison: latency, errors, or time"`
-	ServiceName         string                   `json:"service_name" jsonschema:"(Required) Exact service name to analyze"`
-	Environment         string                   `json:"environment" jsonschema:"(Required) Exact deployment.environment value"`
-	Operation           string                   `json:"operation,omitempty" jsonschema:"Optional exact span/operation name"`
-	Filters             []map[string]interface{} `json:"filters,omitempty" jsonschema:"Additional trace JSON conditions"`
-	CandidateAttributes []string                 `json:"candidate_attributes,omitempty" jsonschema:"Up to 8 discovered fields, omit for safe discovery"`
-	LatencyThresholdMs  float64                  `json:"latency_threshold_ms,omitempty" jsonschema:"Latency split in milliseconds; required for latency mode"`
-	StartTimeISO        string                   `json:"start_time_iso,omitempty" jsonschema:"Current/analysis window start in RFC3339"`
-	EndTimeISO          string                   `json:"end_time_iso,omitempty" jsonschema:"Current/analysis window end in RFC3339"`
-	LookbackMinutes     int                      `json:"lookback_minutes,omitempty" jsonschema:"Lookback ending now; default 15, maximum 15"`
-	BaselineStartISO    string                   `json:"baseline_start_time_iso,omitempty" jsonschema:"(Required for time mode) Equal-duration baseline start in RFC3339"`
-	BaselineEndISO      string                   `json:"baseline_end_time_iso,omitempty" jsonschema:"(Required for time mode) Equal-duration baseline end in RFC3339"`
-	MinimumCohortSize   int                      `json:"minimum_cohort_size,omitempty" jsonschema:"Minimum spans required in each cohort; default 100, minimum 20"`
-	MinimumValueSupport int                      `json:"minimum_value_support,omitempty" jsonschema:"Minimum pooled observations for a ranked value; default 20, minimum 10"`
-	Limit               int                      `json:"limit,omitempty" jsonschema:"Maximum ranked deviations; default 10, maximum 10"`
-	Region              string                   `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
+	ComparisonMode      string                   `json:"comparison_mode" jsonschema:"(Required) latency, errors, or time"`
+	ServiceName         string                   `json:"service_name" jsonschema:"(Required) Exact service name"`
+	Environment         string                   `json:"environment" jsonschema:"(Required) Exact deployment.environment"`
+	Operation           string                   `json:"operation,omitempty" jsonschema:"Exact span/operation name"`
+	Population          string                   `json:"population,omitempty" jsonschema:"service or operation; defaults from operation"`
+	Filters             []map[string]interface{} `json:"filters,omitempty" jsonschema:"Trace JSON filter conditions"`
+	CandidateAttributes []string                 `json:"candidate_attributes,omitempty" jsonschema:"Up to 8 fields; omit for discovery"`
+	LatencyThresholdMs  *float64                 `json:"latency_threshold_ms,omitempty" jsonschema:"Latency split in ms (latency mode)"`
+	LatencyPercentile   *float64                 `json:"latency_percentile,omitempty" jsonschema:"Integer percentile in (0, 100) (latency mode)"`
+	StartTimeISO        string                   `json:"start_time_iso,omitempty" jsonschema:"Target window start (RFC3339)"`
+	EndTimeISO          string                   `json:"end_time_iso,omitempty" jsonschema:"Target window end (RFC3339)"`
+	LookbackMinutes     int                      `json:"lookback_minutes,omitempty" jsonschema:"Lookback in minutes; default/max 15"`
+	BaselineStartISO    string                   `json:"baseline_start_time_iso,omitempty" jsonschema:"(Required for time) Baseline start (RFC3339)"`
+	BaselineEndISO      string                   `json:"baseline_end_time_iso,omitempty" jsonschema:"(Required for time) Baseline end (RFC3339)"`
+	MinimumCohortSize   int                      `json:"minimum_cohort_size,omitempty" jsonschema:"Min spans per cohort; default 100, min 20"`
+	MinimumValueSupport int                      `json:"minimum_value_support,omitempty" jsonschema:"Min pooled observations; default 20, min 10"`
+	Limit               int                      `json:"limit,omitempty" jsonschema:"Ranked deviations; default 5 (max 5)"`
+	Region              string                   `json:"region,omitempty" jsonschema:"Region; defaults to configured region"`
 }
 
 type deviationAPIRequest struct {
@@ -65,17 +71,21 @@ type deviationAPIRequest struct {
 }
 
 type deviationAPIScope struct {
-	ServiceName string                   `json:"service_name"`
-	Environment string                   `json:"environment"`
-	Operation   string                   `json:"operation,omitempty"`
-	Filters     []map[string]interface{} `json:"filters,omitempty"`
+	ServiceName string `json:"service_name"`
+	Environment string `json:"environment"`
+	Operation   string `json:"operation,omitempty"`
+	// The deployed endpoint rejects population as an unknown scope key. Keep it
+	// local until the backend accepts the advertised forward-compatible field.
+	Population string                   `json:"-"`
+	Filters    []map[string]interface{} `json:"filters,omitempty"`
 }
 
 type deviationAPIComparison struct {
 	Mode               string             `json:"mode"`
 	Target             deviationAPIWindow `json:"target"`
 	Control            deviationAPIWindow `json:"control"`
-	LatencyThresholdMs *float64           `json:"latency_threshold_ms"`
+	LatencyThresholdMs *float64           `json:"latency_threshold_ms,omitempty"`
+	LatencyPercentile  *float64           `json:"latency_percentile,omitempty"`
 }
 
 type deviationAPIWindow struct {
@@ -113,6 +123,20 @@ type AttributeDeviations struct {
 	Warnings   []string
 }
 
+// GetTraceAttributeDeviationsInputSchema serves the pointer latency selectors
+// as plain numbers: omission, not null, is how callers leave them unset.
+func GetTraceAttributeDeviationsInputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[GetTraceAttributeDeviationsArgs](nil)
+	if err != nil {
+		panic(fmt.Sprintf("get_trace_attribute_deviations input schema: %v", err))
+	}
+	for _, name := range []string{"latency_threshold_ms", "latency_percentile"} {
+		schema.Properties[name].Type = "number"
+		schema.Properties[name].Types = nil
+	}
+	return schema
+}
+
 func NewGetTraceAttributeDeviationsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTraceAttributeDeviationsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetTraceAttributeDeviationsArgs) (*mcp.CallToolResult, any, error) {
 		cfg, err := cfg.ResolveRegion(args.Region)
@@ -127,9 +151,11 @@ func NewGetTraceAttributeDeviationsHandler(client *http.Client, cfg models.Confi
 		if err != nil {
 			return nil, nil, err
 		}
+		// As for the waterfall, the text keeps the service bytes clients hash.
 		return &mcp.CallToolResult{
-			Meta:    deeplink.ToMeta(deviationTracesLink(cfg, request)),
-			Content: []mcp.Content{&mcp.TextContent{Text: string(body)}},
+			Meta:              deeplink.ToMeta(deviationTracesLink(cfg, request)),
+			Content:           []mcp.Content{&mcp.TextContent{Text: string(body)}},
+			StructuredContent: json.RawMessage(body),
 		}, nil, nil
 	}
 }
@@ -196,6 +222,10 @@ func buildDeviationAPIRequest(args GetTraceAttributeDeviationsArgs, now time.Tim
 	if mode != "latency" && mode != "errors" && mode != "time" {
 		return deviationAPIRequest{}, fmt.Errorf("comparison_mode must be latency, errors, or time")
 	}
+	population, err := deviationPopulation(args)
+	if err != nil {
+		return deviationAPIRequest{}, err
+	}
 	for _, filter := range args.Filters {
 		rewriteLegacyDotNotationFields(filter)
 	}
@@ -215,7 +245,7 @@ func buildDeviationAPIRequest(args GetTraceAttributeDeviationsArgs, now time.Tim
 	if err != nil {
 		return deviationAPIRequest{}, err
 	}
-	threshold, err := deviationLatencyThreshold(mode, args.LatencyThresholdMs)
+	threshold, percentile, err := deviationLatencySelectors(mode, args.LatencyThresholdMs, args.LatencyPercentile)
 	if err != nil {
 		return deviationAPIRequest{}, err
 	}
@@ -223,7 +253,31 @@ func buildDeviationAPIRequest(args GetTraceAttributeDeviationsArgs, now time.Tim
 	if err != nil {
 		return deviationAPIRequest{}, err
 	}
-	return newDeviationAPIRequest(args, mode, target, control, threshold, limits), nil
+	return newDeviationAPIRequest(args, population, mode, target, control, threshold, percentile, limits), nil
+}
+
+func deviationPopulation(args GetTraceAttributeDeviationsArgs) (string, error) {
+	population := strings.ToLower(strings.TrimSpace(args.Population))
+	operationPresent := strings.TrimSpace(args.Operation) != ""
+	if population == "" {
+		if operationPresent {
+			return "operation", nil
+		}
+		return "service", nil
+	}
+	switch population {
+	case "service":
+		if operationPresent {
+			return "", fmt.Errorf("operation must be omitted when population is service")
+		}
+	case "operation":
+		if !operationPresent {
+			return "", fmt.Errorf("operation is required when population is operation")
+		}
+	default:
+		return "", fmt.Errorf("population must be service or operation")
+	}
+	return population, nil
 }
 
 var deviationAllowedFilterFields = map[string]struct{}{
@@ -397,24 +451,36 @@ func deviationControlWindow(args GetTraceAttributeDeviationsArgs, mode string, t
 	return control, nil
 }
 
-func deviationLatencyThreshold(mode string, value float64) (*float64, error) {
+func deviationLatencySelectors(mode string, thresholdValue, percentileValue *float64) (*float64, *float64, error) {
 	if mode == "latency" {
-		if value <= 0 {
-			return nil, fmt.Errorf("latency_threshold_ms must be positive for latency mode")
+		if (thresholdValue != nil) == (percentileValue != nil) {
+			return nil, nil, fmt.Errorf("latency mode requires exactly one of latency_threshold_ms or latency_percentile")
 		}
-		return &value, nil
+		if thresholdValue != nil && *thresholdValue <= 0 {
+			return nil, nil, fmt.Errorf("latency_threshold_ms must be positive for latency mode")
+		}
+		if percentileValue != nil && (*percentileValue <= 0 || *percentileValue >= 100) {
+			return nil, nil, fmt.Errorf("latency_percentile must be greater than 0 and less than 100")
+		}
+		if percentileValue != nil && math.Trunc(*percentileValue) != *percentileValue {
+			return nil, nil, fmt.Errorf("latency_percentile must be a whole number")
+		}
+		if thresholdValue != nil {
+			return thresholdValue, nil, nil
+		}
+		return nil, percentileValue, nil
 	}
-	if value != 0 {
-		return nil, fmt.Errorf("latency_threshold_ms is only valid for latency mode")
+	if thresholdValue != nil || percentileValue != nil {
+		return nil, nil, fmt.Errorf("latency threshold selectors are only valid for latency mode")
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
-func newDeviationAPIRequest(args GetTraceAttributeDeviationsArgs, mode string, target, control deviationAPIWindow, threshold *float64, limits deviationAPILimits) deviationAPIRequest {
+func newDeviationAPIRequest(args GetTraceAttributeDeviationsArgs, population, mode string, target, control deviationAPIWindow, threshold, percentile *float64, limits deviationAPILimits) deviationAPIRequest {
 	return deviationAPIRequest{
 		ContractVersion: attributeDeviationsVersion,
-		Scope:           deviationAPIScope{ServiceName: args.ServiceName, Environment: args.Environment, Operation: args.Operation, Filters: args.Filters},
-		Comparison:      deviationAPIComparison{Mode: mode, Target: target, Control: control, LatencyThresholdMs: threshold},
+		Scope:           deviationAPIScope{ServiceName: args.ServiceName, Environment: args.Environment, Operation: args.Operation, Population: population, Filters: args.Filters},
+		Comparison:      deviationAPIComparison{Mode: mode, Target: target, Control: control, LatencyThresholdMs: threshold, LatencyPercentile: percentile},
 		Candidates:      deviationAPICandidates{Attributes: args.CandidateAttributes, AutoDiscover: len(args.CandidateAttributes) == 0},
 		Limits:          limits,
 	}
@@ -445,15 +511,41 @@ func callAttributeDeviationsAPI(ctx context.Context, client *http.Client, cfg mo
 	if response.StatusCode != http.StatusOK {
 		return nil, newTraceHTTPError(response)
 	}
-	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, deviationMaxResponseBodyBytes+1))
 	if readErr != nil {
 		return nil, newTraceInvalidResponseError(readErr)
+	}
+	if len(responseBody) > deviationMaxResponseBodyBytes {
+		return nil, newTraceInvalidResponseError(fmt.Errorf("attribute-deviations response exceeds %d bytes", deviationMaxResponseBodyBytes))
 	}
 	if !json.Valid(responseBody) {
 		return nil, newTraceInvalidResponseError(nil)
 	}
-	if err := checkEvidenceContract(responseBody, attributeDeviationsVersion); err != nil {
+	top, err := readEvidenceEnvelope(responseBody, attributeDeviationsVersion)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkDeviationResponseContract(top); err != nil {
 		return nil, err
 	}
 	return responseBody, nil
+}
+
+// checkDeviationResponseContract adds what the shared evidence schema leaves
+// open for this analysis: data that satisfies the deviations schema, with a
+// data.deviations array within the returned-results cap.
+func checkDeviationResponseContract(top map[string]json.RawMessage) error {
+	var data map[string]json.RawMessage
+	var deviations []json.RawMessage
+	if json.Unmarshal(top["data"], &data) != nil || json.Unmarshal(data["deviations"], &deviations) != nil || deviations == nil {
+		return newTraceInvalidResponseError(fmt.Errorf("response missing required data.deviations array"))
+	}
+	if err := validateSchema(deviationDataSchema, top["data"]); err != nil {
+		return newTraceInvalidResponseError(fmt.Errorf("data: %w", err))
+	}
+	if len(deviations) > deviationReturnedResultsMax {
+		return newTraceInvalidResponseError(fmt.Errorf(
+			"response returned %d deviations; maximum supported is %d", len(deviations), deviationReturnedResultsMax))
+	}
+	return nil
 }
