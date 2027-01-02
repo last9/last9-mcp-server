@@ -17,9 +17,9 @@ type infraRows[T any] struct {
 	narrow string // how to narrow the call when rows are omitted
 }
 
-// marshalInfraResult renders out with rows capped under maxInfraResultBytes,
-// keeping at least one whole row and adding omitted_for_size plus a hint
-// naming what was dropped.
+// marshalInfraResult renders out under maxInfraResultBytes: past it, only the
+// whole-row prefix that fits (maybe none) stays, with omitted_for_size and a
+// hint; warnings too long on their own become warnings_omitted_for_size.
 func marshalInfraResult[T any](out map[string]any, r infraRows[T]) ([]byte, error) {
 	out[r.key], out["returned"] = r.rows, len(r.rows)
 	payload, err := json.Marshal(out)
@@ -33,6 +33,13 @@ func marshalInfraResult[T any](out map[string]any, r infraRows[T]) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
+	if w, ok := out["warnings"].([]string); ok && len(base) > maxInfraResultBytes {
+		delete(out, "warnings")
+		out["warnings_omitted_for_size"] = len(w)
+		if base, err = json.Marshal(out); err != nil {
+			return nil, err
+		}
+	}
 	size, keep := len(base), 0
 	for _, row := range r.rows {
 		b, err := json.Marshal(row)
@@ -42,14 +49,17 @@ func marshalInfraResult[T any](out map[string]any, r infraRows[T]) ([]byte, erro
 		if keep > 0 {
 			size++ // comma
 		}
-		if size+len(b) > maxInfraResultBytes && keep > 0 {
+		if size+len(b) > maxInfraResultBytes {
 			break
 		}
 		size += len(b)
 		keep++
 	}
 	setOmitted(out, r, keep)
-	return json.Marshal(out)
+	if payload, err = json.Marshal(out); err == nil && len(payload) > maxInfraResultBytes {
+		return nil, fmt.Errorf("%s result is %d bytes, over the %d-byte limit", r.key, len(payload), maxInfraResultBytes)
+	}
+	return payload, err
 }
 
 func setOmitted[T any](out map[string]any, r infraRows[T], keep int) {
