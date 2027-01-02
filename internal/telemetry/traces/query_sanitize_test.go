@@ -1260,6 +1260,40 @@ func TestSanitizeTraceJSONQuery_GroupByNormalization(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("classifies normalized groupby string fields and normalizes over_time operands", func(t *testing.T) {
+		for _, rawField := range []string{`"ServiceName"`, "service.name"} {
+			stages := []map[string]interface{}{
+				{
+					"type": "aggregate",
+					"aggregates": []interface{}{
+						map[string]interface{}{"function": map[string]interface{}{"$sum": []interface{}{"svc"}}, "as": "total"},
+					},
+					"groupby": map[string]interface{}{rawField: "svc"},
+				},
+			}
+			err := SanitizeTraceJSONQuery(stages)
+			if err == nil || !strings.Contains(err.Error(), "string-backed output") {
+				t.Fatalf("rawField=%q: expected string-backed output error, got %v", rawField, err)
+			}
+		}
+
+		windowStages := []map[string]interface{}{
+			{
+				"type":     "window_aggregate",
+				"function": map[string]interface{}{"$avg_over_time": []interface{}{"SpanAttributes['db.duration_ms']"}},
+				"as":       "avg_ms",
+				"window":   []interface{}{"60", "minutes"},
+			},
+		}
+		if err := SanitizeTraceJSONQuery(windowStages); err != nil {
+			t.Fatalf("SanitizeTraceJSONQuery returned error: %v", err)
+		}
+		avgArgs := windowStages[0]["function"].(map[string]interface{})["$avg_over_time"].([]interface{})
+		if avgArgs[0] != "attributes['db.duration_ms']" {
+			t.Fatalf("window_aggregate $avg_over_time arg not normalized: got %#v", avgArgs[0])
+		}
+	})
 }
 
 func TestSanitizeTraceExpandsInAndNin(t *testing.T) {
