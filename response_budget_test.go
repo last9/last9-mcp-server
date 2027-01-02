@@ -229,3 +229,22 @@ func TestResponseBudgetPreservesItemBytesWhenTruncating(t *testing.T) {
 		})
 	}
 }
+
+func TestResponseBudgetDropsCursorPastDroppedItems(t *testing.T) {
+	item := `{"id":"` + strings.Repeat("d", 60) + `"}`
+	raw := `{"dashboards":[` + strings.Repeat(item+",", 99) + item + `],"total":100,"next_cursor":"MTAwOmFiYw"}`
+	handler := withResponseBudget("list_dashboards", 1024, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: raw}}}, nil, nil
+	})
+	res, _, err := handler(context.Background(), nil, struct{}{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &got); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if got[truncationKey] == nil || got["next_cursor"] != nil {
+		t.Fatalf("want _truncation and no next_cursor, got keys %v", got)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -73,7 +74,7 @@ func NewListDashboardsHandler(client *http.Client, cfg models.Config) func(conte
 		if err := json.Unmarshal(body, &all); err != nil {
 			return nil, nil, fmt.Errorf("decode dashboard list: %w", err)
 		}
-		page := encodePaginatedDashboards(filterDashboards(all, name), offset, limit, name, dlBuilder)
+		page := encodePaginatedDashboards(filterDashboards(all, name), offset, limit, pageBound(ctx), name, dlBuilder)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: string(page)}},
 			Meta:    deeplink.ToMeta(dlBuilder.BuildDashboardsIndexLink()),
@@ -105,10 +106,19 @@ func filterDashboards(all []dashboardSummaryWire, name string) []dashboardSummar
 	return matched
 }
 
+// pageBound keeps each page inside the server's response budget: a page the
+// budget cut would carry a next_cursor past the dashboards it dropped.
+func pageBound(ctx context.Context) int {
+	if budget, ok := utils.ResponseBudget(ctx); ok {
+		return min(listDashboardsResponseBound, budget)
+	}
+	return listDashboardsResponseBound
+}
+
 // encodePaginatedDashboards always takes at least one dashboard so paging advances.
-func encodePaginatedDashboards(matched []dashboardSummaryWire, offset, limit int, name string, dlBuilder *deeplink.Builder) []byte {
+func encodePaginatedDashboards(matched []dashboardSummaryWire, offset, limit, bound int, name string, dlBuilder *deeplink.Builder) []byte {
 	var pageBuf bytes.Buffer
-	pageBuf.Grow(min(listDashboardsResponseBound, max(0, min(len(matched)-offset, limit))*256+64))
+	pageBuf.Grow(min(bound, max(0, min(len(matched)-offset, limit))*256+64))
 	pageBuf.WriteString(`{"dashboards":[`)
 	var itemBuf bytes.Buffer
 	enc := json.NewEncoder(&itemBuf)
@@ -133,7 +143,7 @@ func encodePaginatedDashboards(matched []dashboardSummaryWire, offset, limit int
 		_ = enc.Encode(item)
 		encoded := bytes.TrimSuffix(itemBuf.Bytes(), []byte("\n"))
 		size += len(encoded) + 1
-		if size >= listDashboardsResponseBound && count > 0 {
+		if size >= bound && count > 0 {
 			break
 		}
 		if count > 0 {

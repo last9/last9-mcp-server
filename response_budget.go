@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"last9-mcp/internal/utils"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -54,7 +56,7 @@ func withResponseBudget[In, Out any](toolName string, maxBytes int, handler mcp.
 		maxBytes = defaultMaxToolResponseBytes
 	}
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
-		result, out, err := handler(ctx, req, in)
+		result, out, err := handler(utils.WithResponseBudget(ctx, maxBytes), req, in)
 		if err != nil || result == nil || result.IsError {
 			return result, out, err
 		}
@@ -152,6 +154,9 @@ func truncateJSONObject(raw []byte, b textBudget) (string, bool) {
 		bounded, ok := longestFittingPrefix(items, b, func(kept []json.RawMessage, meta TruncationMetadata) map[string]any {
 			payload := objectPayload(obj, meta)
 			payload[key] = kept
+			if len(kept) < len(items) {
+				dropContinuationCursors(payload)
+			}
 			return payload
 		})
 		if ok {
@@ -184,6 +189,16 @@ func objectPayload(obj map[string]json.RawMessage, meta TruncationMetadata) map[
 	}
 	payload[truncationKey] = meta
 	return payload
+}
+
+// continuationKeys name cursors a handler computed from its full page; they
+// point past the items the budget dropped, so following one would skip them.
+var continuationKeys = []string{"next_cursor", "nextCursor"}
+
+func dropContinuationCursors(payload map[string]any) {
+	for _, k := range continuationKeys {
+		delete(payload, k)
+	}
 }
 
 func largestArrayField(obj map[string]json.RawMessage) (string, []json.RawMessage) {
