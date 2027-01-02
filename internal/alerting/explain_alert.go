@@ -355,6 +355,8 @@ func fetchExplainCorrelatedAlerts(ctx context.Context, deps explainAlertDeps, ta
 
 	targetName := strings.TrimSpace(deps.args.RuleName)
 	var siblings []AlertRuleData
+	eligible := 0
+	instancesTrimmed := false
 	for _, rule := range alertsResp.AlertRules {
 		if targetIDs[rule.RuleID] {
 			continue
@@ -362,13 +364,19 @@ func fetchExplainCorrelatedAlerts(ctx context.Context, deps explainAlertDeps, ta
 		if len(targetIDs) == 0 && targetName != "" && strings.EqualFold(strings.TrimSpace(rule.RuleName), targetName) {
 			continue
 		}
+		eligible++
+		if len(siblings) >= explainAlertMaxCorrelated {
+			continue
+		}
 		if len(rule.Alerts) > explainAlertMaxSiblingInstances {
 			rule.Alerts = rule.Alerts[:explainAlertMaxSiblingInstances]
+			instancesTrimmed = true
 		}
 		siblings = append(siblings, rule)
-		if len(siblings) >= explainAlertMaxCorrelated {
-			break
-		}
+	}
+	// Disclose both caps so a capped list is never read as the full set of firing alerts.
+	if eligible > len(siblings) || instancesTrimmed {
+		warnings = append(warnings, fmt.Sprintf("correlated_alerts: showing %d of %d firing rules, up to %d instances per rule; call get_alerts for the full list", len(siblings), eligible, explainAlertMaxSiblingInstances))
 	}
 	return siblings, sectionWindow, warnings
 }
