@@ -98,7 +98,7 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]by
 		return nil, resp.StatusCode, &utils.WriteOutcomeUnknownError{Cause: cause, Err: err}
 	}
 	if resp.StatusCode >= 400 {
-		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, utils.NewUpstreamHTTPError(resp, "dynamic probes"))
+		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, upstreamStatusError(resp))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes+1))
 	if err != nil {
@@ -108,6 +108,18 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]by
 		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, fmt.Errorf("dynamic probes response exceeds %d bytes", maxRespBytes))
 	}
 	return data, resp.StatusCode, nil
+}
+
+// upstreamStatusError maps a failed response to a tool error. Timeouts and rate limits get
+// their own advice: the shared one says to narrow the time range or filters, which probe
+// calls do not take.
+func upstreamStatusError(resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusGatewayTimeout:
+		utils.DrainResponseBody(resp.Body)
+		return fmt.Errorf("dynamic probes failed with HTTP %d. The sensor is busy or slow; retry after a short delay", resp.StatusCode)
+	}
+	return utils.NewUpstreamHTTPError(resp, "dynamic probes")
 }
 
 // getJSON reads path and returns its trimmed body, or errUnusableResponse when the success
