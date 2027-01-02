@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
+
+	"last9-mcp/internal/constants"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -317,5 +322,163 @@ func TestResponseBudgetKeepsTrailingContextBlock(t *testing.T) {
 	var bounded map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &bounded); err != nil || bounded[truncationKey] == nil {
 		t.Fatalf("values block is not a truncated JSON envelope: %v", err)
+	}
+}
+
+func TestResponseBudgetListDashboardsPaginationPreservesAllItems(t *testing.T) {
+	t.Setenv(maxToolResponseBytesEnv, "2000")
+	dashboards := make([]map[string]any, 120)
+	for i := range dashboards {
+		dashboards[i] = map[string]any{"id": fmt.Sprintf("dash-%03d", i), "name": fmt.Sprintf("Dashboard %03d", i)}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, constants.EndpointDashboards) {
+			_ = json.NewEncoder(w).Encode(dashboards)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+
+	server := newRegisterTestServer(t)
+	if _, err := registerTools(server, writeToolTestConfig(upstream.URL), upstream.Client()); err != nil {
+		t.Fatal(err)
+	}
+	session := connectRegisteredServer(t, server)
+
+	seen := make(map[string]int, 120)
+	cursor := ""
+	for range 120 {
+		args := map[string]any{}
+		if cursor != "" {
+			args["cursor"] = cursor
+		}
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_dashboards", Arguments: args})
+		if err != nil {
+			t.Fatalf("CallTool list_dashboards failed: %v", err)
+		}
+		text := res.Content[0].(*mcp.TextContent).Text
+		var page struct {
+			Dashboards []struct {
+				ID string `json:"id"`
+			} `json:"dashboards"`
+			NextCursor string `json:"next_cursor"`
+		}
+		if err := json.Unmarshal([]byte(text), &page); err != nil {
+			t.Fatalf("invalid JSON page: %v (%s)", err, text)
+		}
+		for _, d := range page.Dashboards {
+			seen[d.ID]++
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if len(seen) != 120 {
+		t.Fatalf("saw %d unique dashboards, want 120", len(seen))
+	}
+	for id, count := range seen {
+		if count != 1 {
+			t.Fatalf("dashboard %s appeared %d times, want 1", id, count)
+		}
+	}
+}
+
+func TestResponseBudgetGrafanaDashboardNestedPayloadStaysValidJSON(t *testing.T) {
+	runCase := func(t *testing.T, titleLen int, wantTruncated bool) {
+		t.Helper()
+		payload := map[string]any{
+			"meta": map[string]any{"slug": "checkout"},
+			"dashboard": map[string]any{
+				"uid":   "abc123",
+				"title": "Checkout",
+				"panels": []any{
+					map[string]any{"id": 1, "title": strings.Repeat("p", titleLen)},
+				},
+			},
+		}
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "/api/dashboards/uid/") {
+				_ = json.NewEncoder(w).Encode(payload)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer upstream.Close()
+
+		cfg := writeToolTestConfig(upstream.URL)
+		cfg.GrafanaAPIBaseURL = upstream.URL
+		server := newRegisterTestServer(t)
+		if _, err := registerTools(server, cfg, upstream.Client()); err != nil {
+			t.Fatal(err)
+		}
+		session := connectRegisteredServer(t, server)
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "grafana_get_dashboard",
+			Arguments: map[string]any{"uid": "abc123", "full_json": true},
+		})
+		if err != nil {
+			t.Fatalf("CallTool failed: %v", err)
+		}
+		text := res.Content[0].(*mcp.TextContent).Text
+		if len(text) > defaultMaxToolResponseBytes {
+			t.Fatalf("response %d bytes exceeds default budget %d", len(text), defaultMaxToolResponseBytes)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+			t.Fatalf("response is not valid JSON: %v", err)
+		}
+		_, hasTruncation := decoded["_truncation"]
+		if hasTruncation != wantTruncated {
+			t.Fatalf("_truncation present = %v, want %v", hasTruncation, wantTruncated)
+		}
+	}
+
+	t.Run("oversized nested panel title", func(t *testing.T) { runCase(t, 140000, true) })
+	t.Run("small control", func(t *testing.T) { runCase(t, 100, false) })
+}
+
+func TestResponseBudgetPrometheusLabelValuesPreservesRetryNote(t *testing.T) {
+	t.Setenv(maxToolResponseBytesEnv, "2000")
+	var calls atomic.Int32
+	values := make([]string, 300)
+	for i := range values {
+		values[i] = fmt.Sprintf("bucket-value-%03d", i)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, constants.EndpointPromLabelValues) {
+			if calls.Add(1) == 1 {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(values)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+
+	server := newRegisterTestServer(t)
+	if _, err := registerTools(server, writeToolTestConfig(upstream.URL), upstream.Client()); err != nil {
+		t.Fatal(err)
+	}
+	session := connectRegisteredServer(t, server)
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "prometheus_label_values",
+		Arguments: map[string]any{"match_query": "aws_s3_bucketsizebytes", "label": "BucketName"},
+	})
+	if err != nil {
+		t.Fatalf("CallTool failed: %v", err)
+	}
+	var joined strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			joined.WriteString(tc.Text)
+			joined.WriteByte('\n')
+		}
+	}
+	if !strings.Contains(joined.String(), "last 4 days") {
+		t.Fatalf("expected 4-day retry explanation to survive budget, got: %s", joined.String())
 	}
 }
