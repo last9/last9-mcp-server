@@ -313,6 +313,35 @@ func TestSanitizeTraceJSONQuery_ValidatesQuantileArguments(t *testing.T) {
 	}
 }
 
+func TestSanitizeTraceJSONQuery_ValidatesQuantileExactArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []interface{}
+		wantPath string
+	}{
+		{"valid", []interface{}{0.99, "Duration"}, ""},
+		{"field only", []interface{}{"Duration"}, "tracejson_query[0].function.$quantile_exact"},
+		{"swapped", []interface{}{"Duration", 0.99}, "tracejson_query[0].function.$quantile_exact[0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := SanitizeTraceJSONQuery([]map[string]interface{}{{
+				"type": "window_aggregate", "function": map[string]interface{}{"$quantile_exact": tc.args},
+				"as": "p99", "window": []interface{}{"5", "minutes"},
+			}})
+			if tc.wantPath == "" {
+				if err != nil {
+					t.Fatalf("valid $quantile_exact rejected: %v", err)
+				}
+				return
+			}
+			var pipelineErr *tracePipelineError
+			if err == nil || !errors.As(err, &pipelineErr) || pipelineErr.Path() != tc.wantPath || !strings.Contains(err.Error(), "$quantile_exact at tracejson_query[0].function.$quantile_exact must be exactly [level, field]") {
+				t.Fatalf("expected actionable $quantile_exact error at %s, got: %v", tc.wantPath, err)
+			}
+		})
+	}
+}
+
 func TestSanitizeTraceJSONQuery_WrongAggregateKeys(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -1258,6 +1287,40 @@ func TestSanitizeTraceJSONQuery_GroupByNormalization(t *testing.T) {
 					t.Errorf("error %q does not contain %q", err, tt.errContains)
 				}
 			})
+		}
+	})
+
+	t.Run("classifies normalized groupby string fields and normalizes over_time operands", func(t *testing.T) {
+		for _, rawField := range []string{`"ServiceName"`, "service.name"} {
+			stages := []map[string]interface{}{
+				{
+					"type": "aggregate",
+					"aggregates": []interface{}{
+						map[string]interface{}{"function": map[string]interface{}{"$sum": []interface{}{"svc"}}, "as": "total"},
+					},
+					"groupby": map[string]interface{}{rawField: "svc"},
+				},
+			}
+			err := SanitizeTraceJSONQuery(stages)
+			if err == nil || !strings.Contains(err.Error(), "string-backed output") {
+				t.Fatalf("rawField=%q: expected string-backed output error, got %v", rawField, err)
+			}
+		}
+
+		windowStages := []map[string]interface{}{
+			{
+				"type":     "window_aggregate",
+				"function": map[string]interface{}{"$avg_over_time": []interface{}{"SpanAttributes['db.duration_ms']"}},
+				"as":       "avg_ms",
+				"window":   []interface{}{"60", "minutes"},
+			},
+		}
+		if err := SanitizeTraceJSONQuery(windowStages); err != nil {
+			t.Fatalf("SanitizeTraceJSONQuery returned error: %v", err)
+		}
+		avgArgs := windowStages[0]["function"].(map[string]interface{})["$avg_over_time"].([]interface{})
+		if avgArgs[0] != "attributes['db.duration_ms']" {
+			t.Fatalf("window_aggregate $avg_over_time arg not normalized: got %#v", avgArgs[0])
 		}
 	})
 }
