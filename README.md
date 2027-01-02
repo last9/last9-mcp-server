@@ -963,7 +963,7 @@ Exactly one of `trace_id` or `service_name` is required.
 - `minimum_value_support` (integer, optional): Default: 20. Minimum: 10.
 - `limit` (integer, optional): Default returned results: 5. Legacy requests through 10 are accepted, but responses remain capped at 5 with typed truncation metadata.
 
-Requires the companion backend capability to be enabled. Results include explicit cohort windows/definitions, normalized population count, candidate coverage, latency-threshold provenance, and backend duration. Text and structured MCP content carry the same validated upstream JSON bytes; unknown additive v1 fields are preserved. Unsupported/limited evidence is terminal, and clients must never reconstruct cohorts or rankings from other calls.
+Requires the companion backend capability to be enabled. Results include explicit cohort windows/definitions, normalized population count, candidate coverage, latency-threshold provenance, and backend duration. The text content carries the validated upstream JSON bytes unchanged, so hash it for content-addressed evidence; structured content is the same JSON value, which MCP re-encodes compactly. Unknown additive v1 fields are preserved. Unsupported/limited evidence is terminal, and clients must never reconstruct cohorts or rankings from other calls.
 
 ### get_trace_waterfall
 
@@ -974,7 +974,7 @@ Requires the companion backend capability to be enabled. Results include explici
 - `selected_span_id` (string, optional): Returns attributes, events, and links for that span only.
 - `max_spans` (integer, optional): Default: 500. Maximum: 1000; the org's redaction policy may cap it lower.
 
-Returns an `investigation-evidence/v1` envelope; the waterfall is under `data`. The trace service applies the organization's redaction and truncation policy and attests it with `trace-evidence-sanitizer/v1`. The MCP server validates that attestation and relays the exact service bytes as text and structured content. Reads are capped at 524288 bytes; an oversized response fails closed with guidance to lower `max_spans` or omit `selected_span_id`. Unsupported/limited evidence is terminal and must not be reconstructed client-side.
+Returns an `investigation-evidence/v1` envelope; the waterfall is under `data`. The trace service applies the organization's redaction and truncation policy and attests it with `trace-evidence-sanitizer/v1`. The MCP server validates that attestation and relays the exact service bytes as text content, the bytes to hash; structured content is the same JSON value, which MCP re-encodes compactly. Reads are capped at 524288 bytes; an oversized response fails closed with guidance to lower `max_spans` or omit `selected_span_id`. Unsupported/limited evidence is terminal and must not be reconstructed client-side.
 
 ### get_change_events
 

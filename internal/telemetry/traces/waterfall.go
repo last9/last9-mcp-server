@@ -196,6 +196,8 @@ func (e *waterfallRefusedError) Error() string {
 	}
 }
 
+// The text keeps the service bytes, the ones clients hash; MCP re-encodes
+// StructuredContent compactly, so it carries the same value, not the same bytes.
 func newTraceWaterfallToolResult(body []byte, meta mcp.Meta) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
 		Meta:              meta,

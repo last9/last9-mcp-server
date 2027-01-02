@@ -151,6 +151,7 @@ func NewGetTraceAttributeDeviationsHandler(client *http.Client, cfg models.Confi
 		if err != nil {
 			return nil, nil, err
 		}
+		// As for the waterfall, the text keeps the service bytes clients hash.
 		return &mcp.CallToolResult{
 			Meta:              deeplink.ToMeta(deviationTracesLink(cfg, request)),
 			Content:           []mcp.Content{&mcp.TextContent{Text: string(body)}},
