@@ -392,6 +392,14 @@ func run() int {
 		return 0
 	}
 
+	if len(os.Args) > 1 && os.Args[1] == "setup" {
+		if err := runSetup(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "setup failed: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
 	log.Printf("Starting Last9 MCP Server v%s", serverVersion(Version, CommitSHA))
 
 	// Load .env file if it exists (ignore errors if file doesn't exist)

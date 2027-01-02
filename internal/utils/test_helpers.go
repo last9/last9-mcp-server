@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -279,4 +280,55 @@ func DeadlineContext(t *testing.T, d time.Duration) context.Context {
 	ctx, cancel := context.WithTimeout(t.Context(), d)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+// ReadBarrier holds each fake-server read until n reads have arrived or wait passes,
+// so unserialized concurrent tool calls all read before any of them writes.
+type ReadBarrier struct {
+	mu      sync.Mutex
+	n       int
+	arrived int
+	all     chan struct{}
+	wait    time.Duration
+}
+
+func NewReadBarrier(n int, wait time.Duration) *ReadBarrier {
+	return &ReadBarrier{n: n, all: make(chan struct{}), wait: wait}
+}
+
+func (b *ReadBarrier) Wait() {
+	b.mu.Lock()
+	b.arrived++
+	if b.arrived == b.n {
+		close(b.all)
+	}
+	b.mu.Unlock()
+	select {
+	case <-b.all:
+	case <-time.After(b.wait):
+	}
+}
+
+// UpstreamFaults names the ways WriteUpstreamFault breaks a response.
+var UpstreamFaults = []string{"gateway504", "drop", "truncate"}
+
+// WriteUpstreamFault answers with fault: a 504, a connection closed before any
+// response, or a body cut short of its Content-Length.
+func WriteUpstreamFault(t *testing.T, w http.ResponseWriter, fault string) {
+	switch fault {
+	case "gateway504":
+		http.Error(w, "upstream timed out", http.StatusGatewayTimeout)
+	case "drop":
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
+	case "truncate":
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, `{"id":`)
+	default:
+		t.Errorf("unknown fault %q", fault)
+	}
 }
