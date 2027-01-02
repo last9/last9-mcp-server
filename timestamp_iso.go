@@ -12,11 +12,17 @@ import (
 )
 
 const (
-	minEpochSeconds    = 1_000_000_000 // 2001-09-09T01:46:40Z
-	maxEpochSeconds    = 4_102_444_800 // 2100-01-01T00:00:00Z
-	maxTimestampDepth  = 64
-	rfc3339MicrosUTC   = "2006-01-02T15:04:05.000000Z"
-	rfc3339SecondsUTC  = "2006-01-02T15:04:05Z"
+	minEpochSeconds   = 1_000_000_000 // 2001-09-09T01:46:40Z
+	maxEpochSeconds   = 4_102_444_800 // 2100-01-01T00:00:00Z
+	maxTimestampDepth = 64
+	rfc3339MicrosUTC  = "2006-01-02T15:04:05.000000Z"
+	rfc3339SecondsUTC = "2006-01-02T15:04:05Z"
+
+	// Tools cap output before this wrapper runs, so sidecars are added only
+	// while the result fits the tightest tool budget (logs, 32,000 bytes),
+	// less room for the resultType and server-info meta the SDK adds later.
+	maxTimestampISOResultBytes = 32_000
+	sdkResultOverheadBytes     = 256
 )
 
 var timestampFieldISOKeys = map[string]string{
@@ -40,17 +46,29 @@ func withTimestampISO[In, Out any](handler mcp.ToolHandlerFor[In, Out]) mcp.Tool
 		if err != nil || result == nil || result.IsError {
 			return result, out, err
 		}
+		originals := make(map[*mcp.TextContent]string)
 		for _, content := range result.Content {
 			tc, ok := content.(*mcp.TextContent)
 			if !ok || tc == nil {
 				continue
 			}
 			if updated := attachTimestampISO(tc.Text); updated != tc.Text {
+				originals[tc] = tc.Text
 				tc.Text = updated
+			}
+		}
+		if len(originals) > 0 && !fitsTimestampISOBudget(result) {
+			for tc, text := range originals {
+				tc.Text = text
 			}
 		}
 		return result, out, nil
 	}
+}
+
+func fitsTimestampISOBudget(result *mcp.CallToolResult) bool {
+	encoded, err := json.Marshal(result)
+	return err == nil && len(encoded)+sdkResultOverheadBytes <= maxTimestampISOResultBytes
 }
 
 func attachTimestampISO(raw string) string {

@@ -164,3 +164,28 @@ func TestWithTimestampISOPreservesStructuredContentAndErrors(t *testing.T) {
 		t.Fatalf("error result should not be modified")
 	}
 }
+
+func TestWithTimestampISOKeepsResultWithinBudget(t *testing.T) {
+	point := `["1787012100000000000","` + strings.Repeat("x", 60) + `"]`
+	handlerFor := func(points int) mcp.ToolHandlerFor[struct{}, any] {
+		text := `{"values":[` + strings.TrimSuffix(strings.Repeat(point+",", points), ",") + `]}`
+		return withTimestampISO(func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+		})
+	}
+	call := func(points int) string {
+		res, _, err := handlerFor(points)(context.Background(), &mcp.CallToolRequest{}, struct{}{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+
+	if !strings.Contains(call(10), "timestamp_iso") {
+		t.Fatalf("small result missing sidecar")
+	}
+	// ~29 KB before enrichment: fits the 32,000-byte log budget, the sidecars would not.
+	if strings.Contains(call(340), "timestamp_iso") {
+		t.Fatalf("sidecar pushed a near-budget result over %d bytes", maxTimestampISOResultBytes)
+	}
+}
