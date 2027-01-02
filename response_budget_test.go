@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -246,5 +247,45 @@ func TestResponseBudgetDropsCursorPastDroppedItems(t *testing.T) {
 	}
 	if got[truncationKey] == nil || got["next_cursor"] != nil {
 		t.Fatalf("want _truncation and no next_cursor, got keys %v", got)
+	}
+}
+
+func TestResponseBudgetBoundsNestedJSONValidly(t *testing.T) {
+	panel := `{"id":1,"type":"timeseries"}`
+	manyKeys := make([]string, 1000)
+	for i := range manyKeys {
+		manyKeys[i] = `"key` + strconv.Itoa(i) + `":` + strconv.Itoa(i)
+	}
+	cases := map[string]struct {
+		raw       string
+		wantItems bool
+	}{
+		"nested array":       {raw: `{"dashboard":{"panels":[` + strings.Repeat(panel+",", 499) + panel + `]}}`, wantItems: true},
+		"nothing shrinkable": {raw: `{"labels":{` + strings.Join(manyKeys, ",") + `}}`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			const budget = 2048
+			handler := withResponseBudget("grafana_get_dashboard", budget, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: tc.raw}}}, nil, nil
+			})
+			res, _, err := handler(context.Background(), nil, struct{}{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			got := res.Content[0].(*mcp.TextContent).Text
+			var decoded struct {
+				Truncation *TruncationMetadata `json:"_truncation"`
+			}
+			if err := json.Unmarshal([]byte(got), &decoded); err != nil || decoded.Truncation == nil {
+				t.Fatalf("want valid JSON with _truncation, err=%v:\n%s", err, got)
+			}
+			if len(got) > budget || decoded.Truncation.ReturnedBytes != len(got) {
+				t.Fatalf("len=%d returned_bytes=%d budget=%d", len(got), decoded.Truncation.ReturnedBytes, budget)
+			}
+			if (decoded.Truncation.ItemsReturned != nil) != tc.wantItems {
+				t.Fatalf("items_returned = %v, want present=%v", decoded.Truncation.ItemsReturned, tc.wantItems)
+			}
+		})
 	}
 }

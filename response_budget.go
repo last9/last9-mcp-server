@@ -114,8 +114,155 @@ func enforceTextBudget(text string, b textBudget) string {
 		if bounded, ok := truncateJSONObject(trimmed, b); ok {
 			return bounded
 		}
+		if bounded, ok := truncateNestedJSON(trimmed, b); ok {
+			return bounded
+		}
+	}
+	// Cutting serialized JSON mid-value would hand clients unparseable output.
+	if json.Valid(trimmed) {
+		if bounded, ok := jsonTextEnvelope(string(trimmed), b); ok {
+			return bounded
+		}
 	}
 	return truncatePlainText(text, b.maxBytes, b.toolName)
+}
+
+// truncateNestedJSON reaches below the top level, e.g. panels inside a
+// Grafana dashboard: it trims the longest string leaves first, so entries
+// survive, then keeps a prefix of the largest nested array.
+func truncateNestedJSON(raw []byte, b textBudget) (string, bool) {
+	if bounded, ok := trimNestedStrings(raw, b); ok {
+		return bounded, true
+	}
+	return truncateNestedArray(raw, b)
+}
+
+// UseNumber keeps numbers byte-for-byte, as json.RawMessage does above.
+func decodeJSONTree(raw []byte) (map[string]any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var root map[string]any
+	return root, dec.Decode(&root) == nil && root != nil
+}
+
+type stringLeaf struct {
+	value string
+	set   func(string)
+}
+
+func collectStringLeaves(v any, leaves []*stringLeaf) []*stringLeaf {
+	add := func(s string, set func(string)) {
+		leaves = append(leaves, &stringLeaf{value: s, set: set})
+	}
+	switch t := v.(type) {
+	case map[string]any:
+		for k, child := range t {
+			if s, ok := child.(string); ok && k != truncationKey {
+				add(s, func(n string) { t[k] = n })
+			} else {
+				leaves = collectStringLeaves(child, leaves)
+			}
+		}
+	case []any:
+		for i, child := range t {
+			if s, ok := child.(string); ok {
+				add(s, func(n string) { t[i] = n })
+			} else {
+				leaves = collectStringLeaves(child, leaves)
+			}
+		}
+	}
+	return leaves
+}
+
+func trimNestedStrings(raw []byte, b textBudget) (string, bool) {
+	root, ok := decodeJSONTree(raw)
+	if !ok {
+		return "", false
+	}
+	leaves := collectStringLeaves(root, nil)
+	root[truncationKey] = b.metadata(nil, nil)
+	for range 32 {
+		if candidate, ok := finalizeBudgetJSON(root, b.maxBytes); ok {
+			return candidate, true
+		}
+		var longest *stringLeaf
+		for _, leaf := range leaves {
+			if longest == nil || len(leaf.value) > len(longest.value) {
+				longest = leaf
+			}
+		}
+		if longest == nil || len(longest.value) <= 32 {
+			break
+		}
+		longest.value = trimUTF8Bytes(longest.value, len(longest.value)/2)
+		longest.set(longest.value)
+	}
+	return "", false
+}
+
+func truncateNestedArray(raw []byte, b textBudget) (string, bool) {
+	root, ok := decodeJSONTree(raw)
+	if !ok {
+		return "", false
+	}
+	items, set := largestNestedArray(root)
+	if set == nil {
+		return "", false
+	}
+	total := len(items)
+	render := func(n int) (string, bool) {
+		returned := n
+		set(items[:n])
+		if n < total {
+			dropContinuationCursors(root)
+		}
+		root[truncationKey] = b.metadata(&returned, &total)
+		return finalizeBudgetJSON(root, b.maxBytes)
+	}
+	n := sort.Search(total+1, func(n int) bool {
+		_, ok := render(n)
+		return !ok
+	}) - 1
+	if n < 0 {
+		return "", false
+	}
+	return render(n)
+}
+
+func largestNestedArray(v any) ([]any, func([]any)) {
+	var best []any
+	var bestSet func([]any)
+	consider := func(child any, set func([]any)) {
+		if arr, ok := child.([]any); ok && len(arr) > len(best) {
+			best, bestSet = arr, set
+		}
+		if arr, set := largestNestedArray(child); len(arr) > len(best) {
+			best, bestSet = arr, set
+		}
+	}
+	switch t := v.(type) {
+	case map[string]any:
+		for k, child := range t {
+			consider(child, func(kept []any) { t[k] = kept })
+		}
+	case []any:
+		for i, child := range t {
+			consider(child, func(kept []any) { t[i] = kept })
+		}
+	}
+	return best, bestSet
+}
+
+func jsonTextEnvelope(text string, b textBudget) (string, bool) {
+	payload := map[string]any{truncationKey: b.metadata(nil, nil)}
+	for n := b.maxBytes; n > 0; n /= 2 {
+		payload["truncated_text"] = trimUTF8Bytes(text, n)
+		if candidate, ok := finalizeBudgetJSON(payload, b.maxBytes); ok {
+			return candidate, true
+		}
+	}
+	return "", false
 }
 
 func (b textBudget) metadata(returned, total *int) TruncationMetadata {

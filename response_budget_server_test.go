@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,5 +106,43 @@ func TestResponseBudgetKeepsDashboardPagingComplete(t *testing.T) {
 		if id := fmt.Sprintf("dash-%03d", i); seen[id] != 1 {
 			t.Errorf("%s seen %d times, want once", id, seen[id])
 		}
+	}
+}
+
+func TestResponseBudgetKeepsNestedGrafanaDashboardValidJSON(t *testing.T) {
+	for _, titleLen := range []int{100, 140_000} {
+		t.Run(fmt.Sprintf("title_%d", titleLen), func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{
+				"dashboard": map[string]any{
+					"uid":    "abc",
+					"title":  "Checkout",
+					"panels": []any{map[string]any{"id": 1, "title": strings.Repeat("p", titleLen)}},
+				},
+				"meta": map[string]any{"slug": "checkout"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := connectBudgetSession(t, "grafana_get_dashboard", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(body)
+			})
+
+			text := callBudgetTool(t, session, "grafana_get_dashboard", map[string]any{"uid": "abc", "full_json": true})
+
+			if len(text) > defaultMaxToolResponseBytes {
+				t.Fatalf("got %d bytes, over the default budget", len(text))
+			}
+			var got map[string]any
+			if err := json.Unmarshal([]byte(text), &got); err != nil {
+				t.Fatalf("response is not valid JSON: %v", err)
+			}
+			_, truncated := got[truncationKey]
+			if truncated != (titleLen > defaultMaxToolResponseBytes) {
+				t.Fatalf("_truncation present = %v for a %d-byte title", truncated, titleLen)
+			}
+			if _, ok := got["dashboard"].(map[string]any); !ok {
+				t.Fatalf("dashboard object missing from %s", text[:min(len(text), 200)])
+			}
+		})
 	}
 }
