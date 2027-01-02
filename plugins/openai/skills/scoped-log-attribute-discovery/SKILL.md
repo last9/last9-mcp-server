@@ -11,9 +11,7 @@ Use this workflow for log questions about a specific service, especially HTTP
 status, error rate, counts, breakdowns, or fields that may live in the log body.
 
 Steps:
-0. Call get_service_profile(service_name=<requested ServiceName>). Use the
-   result for all routing below — do not re-derive telemetry shape via PromQL
-   or attribute probing.
+0. Call get_service_profile(service_name=<requested ServiceName>) when investigating a service anomaly; if the user asks which log fields a service emitted in a time window, skip `get_service_profile` and `did_you_mean` and go straight to `get_log_attributes_for_pipeline`. Use the result for all routing below — do not re-derive telemetry shape via PromQL or attribute probing.
 1. If signal_shape is fully populated (log_format != "unknown", level_field set),
    skip attribute discovery and go directly to step 2 (get_logs). Otherwise fall
    back to `get_log_attributes_for_pipeline` with a pipeline scoped to the

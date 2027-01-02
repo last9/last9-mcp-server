@@ -10,4 +10,4 @@ Replaced dashboard.
 
 Validate first. Shapes: `last9://reference/create_dashboard_guide`, `last9://reference/dashboard_examples`, `last9://reference/query_guide`.
 
-Readonly system dashboards return an error. A locked dashboard is refused with `dashboard is locked` and its `created_by`; ask that author or an org admin to unlock it with `set_dashboard_lock`, or copy it with `create_dashboard`.
+Readonly system dashboards return an error. Call get_dashboard first, never in the same turn. If it shows `locked=true` (or `dashboard is locked`), STOP: ask `created_by` or an org admin to unlock via `set_dashboard_lock`, or copy via `create_dashboard`.

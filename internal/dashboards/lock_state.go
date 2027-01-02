@@ -12,6 +12,7 @@ import (
 	"last9-mcp/internal/last9api"
 	apidashboards "last9-mcp/internal/last9api/dashboards"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -24,8 +25,9 @@ type dashboardLockFields struct {
 }
 
 // withDashboardLockState adds top-level locked and created_by to a get-dashboard
-// body. A body that is not a {dashboard} object is served unchanged.
-func withDashboardLockState(body []byte) []byte {
+// body, plus a lock_notice on a locked one. A body that is not a {dashboard}
+// object is served unchanged.
+func withDashboardLockState(body []byte, filter toolsets.Filter) []byte {
 	var resp map[string]json.RawMessage
 	if err := json.Unmarshal(body, &resp); err != nil || resp == nil {
 		return body
@@ -34,9 +36,45 @@ func withDashboardLockState(body []byte) []byte {
 	if err := json.Unmarshal(resp["dashboard"], &fields); err != nil {
 		return body
 	}
-	resp["locked"] = encodeJSON(fields.Readonly != nil && *fields.Readonly)
+	locked := fields.Readonly != nil && *fields.Readonly
+	resp["locked"] = encodeJSON(locked)
 	resp["created_by"] = encodeJSON(fields.CreatedBy)
+	if locked {
+		var author string
+		if fields.CreatedBy != nil {
+			author = *fields.CreatedBy
+		}
+		resp["lock_notice"] = encodeJSON(lockNotice(author, filter))
+	}
 	return encodeJSON(resp)
+}
+
+// lockNotice names only the dashboard write tools the session serves, so a
+// read-only session is never sent to a tool it cannot call.
+func lockNotice(author string, filter toolsets.Filter) string {
+	var edits []string
+	for _, name := range []string{"patch_dashboard", "update_dashboard", "delete_dashboard"} {
+		if filter.ServesWrite(name) {
+			edits = append(edits, name)
+		}
+	}
+	lock := filter.ServesWrite("set_dashboard_lock")
+
+	notice := "dashboard is locked " + lockAuthor(dashboardLock{CreatedBy: author}) + ": do NOT edit it"
+	if len(edits) > 0 {
+		notice += " with " + joinOr(edits)
+	}
+	if lock {
+		notice += " (or call set_dashboard_lock unless asked to unlock)"
+	}
+	notice += ". Ask its author or an org admin to unlock it"
+	if lock {
+		notice += " with set_dashboard_lock"
+	}
+	if filter.ServesWrite("create_dashboard") {
+		notice += ", or copy it with create_dashboard and edit the copy"
+	}
+	return notice + "."
 }
 
 // normalizeEscapedHTML re-encodes a JSON body whose <, > and & arrive as

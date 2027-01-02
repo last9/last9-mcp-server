@@ -154,8 +154,10 @@ func TestFormatInvestigationBrief_NoTelemetrySuggestsNameCheck(t *testing.T) {
 		Derivation: derivationStatusResponse{LogTier: "skipped"},
 	}
 	got := formatInvestigationBrief(p)
-	if !strings.Contains(got, "did_you_mean") {
-		t.Fatalf("empty profile should suggest a name check:\n%s", got)
+	for _, want := range []string{"get_log_attributes_for_pipeline", "did_you_mean"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("empty profile should mention %q:\n%s", want, got)
+		}
 	}
 }
 

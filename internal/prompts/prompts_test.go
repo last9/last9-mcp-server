@@ -1505,3 +1505,87 @@ func TestPreviewDashboardDescriptionExplainsLockState(t *testing.T) {
 		}
 	}
 }
+
+func TestENG3564ToolDescriptionGuidance(t *testing.T) {
+	for _, phrase := range []string{
+		"Attached channels MUST be detached first",
+		"NEVER call `delete_notification_channel` alone",
+		"detach_notification_channel",
+	} {
+		if !strings.Contains(prompts.DeleteNotificationChannelDescription, phrase) {
+			t.Errorf("delete_notification_channel description missing %q", phrase)
+		}
+	}
+	if !strings.Contains(prompts.GetServiceProfileDescription, "do not call did_you_mean first") {
+		t.Error("get_service_profile description must steer log field discovery away from did_you_mean first")
+	}
+	if !strings.Contains(prompts.DetachNotificationChannelDescription, "Also required before `delete_notification_channel`") {
+		t.Error("detach_notification_channel description missing prerequisite guidance for delete_notification_channel")
+	}
+	for _, phrase := range []string{
+		"required before deleting an attached channel",
+		"refuses attached channels until detached via attachment id",
+	} {
+		if !strings.Contains(prompts.GetNotificationChannelsDescription, phrase) {
+			t.Errorf("get_notification_channels description missing %q", phrase)
+		}
+	}
+	for name, desc := range map[string]string{
+		"patch_dashboard":  prompts.PatchDashboardDescription,
+		"update_dashboard": prompts.UpdateDashboardDescription,
+	} {
+		if !strings.Contains(desc, "create_dashboard") || !strings.Contains(desc, "set_dashboard_lock") {
+			t.Errorf("%s description missing unlock/copy lock guidance", name)
+		}
+		if !strings.Contains(desc, "same turn") {
+			t.Errorf("%s description must forbid batching it with the first get_dashboard", name)
+		}
+	}
+	for _, phrase := range []string{
+		"STOP and refuse edits",
+		"never attempt an edit in the same parallel turn",
+	} {
+		if !strings.Contains(prompts.GetDashboardDescription, phrase) {
+			t.Errorf("get_dashboard description missing %q", phrase)
+		}
+	}
+	if !strings.Contains(prompts.DidYouMeanDescription, "get_log_attributes_for_pipeline") {
+		t.Error("did_you_mean description must direct log-field inventory lookups to get_log_attributes_for_pipeline")
+	}
+}
+
+// scope=attached rows carry only the attachment id (see formatNotificationChannelsResponse),
+// so the channel id for the delete step must come from scope=channels.
+func TestNotificationChannelDescriptionsMatchAttachedColumns(t *testing.T) {
+	for name, desc := range map[string]string{
+		"delete_notification_channel": prompts.DeleteNotificationChannelDescription,
+		"get_notification_channels":   prompts.GetNotificationChannelsDescription,
+	} {
+		for _, stale := range []string{"both attachment `id` and `channel_id`", "`channel_id` is the channel id"} {
+			if strings.Contains(desc, stale) {
+				t.Errorf("%s description claims scope=attached rows have a channel_id column: %q", name, stale)
+			}
+		}
+		if !strings.Contains(desc, "scope=channels") {
+			t.Errorf("%s description must say channel ids come from scope=channels", name)
+		}
+	}
+	for name, desc := range map[string]string{
+		"delete_notification_channel": prompts.DeleteNotificationChannelDescription,
+		"detach_notification_channel": prompts.DetachNotificationChannelDescription,
+		"get_notification_channels":   prompts.GetNotificationChannelsDescription,
+	} {
+		// The TSV renders an empty service_fqid as "-", so "non-empty" would match global rows.
+		if !strings.Contains(desc, "service_fqid` other than `-`") {
+			t.Errorf("%s description must define attachment rows as service_fqid other than `-`", name)
+		}
+		for _, ambiguous := range []string{"non-empty", "empty `service_fqid`", "empty/no"} {
+			if strings.Contains(desc, ambiguous) {
+				t.Errorf("%s description says %q, but the TSV shows an empty service_fqid as `-`", name, ambiguous)
+			}
+		}
+		if strings.Contains(desc, "ALWAYS fails while the channel has any `scope=attached` row") {
+			t.Errorf("%s description must not claim global scope=attached rows require detaching", name)
+		}
+	}
+}

@@ -70,6 +70,6 @@ func NewUpdateDashboardHandler(client *http.Client, cfg models.Config) func(cont
 		if err != nil {
 			return nil, nil, utils.MarkUnusableWriteResponse(fmt.Errorf("updated dashboard could not be encoded: %w", err))
 		}
-		return textResultWithDashboardLink(dlBuilder, withChangeNote(withDashboardLockState(storedBody), changeNote), args.ID), nil, nil
+		return textResultWithDashboardLink(dlBuilder, withChangeNote(withDashboardLockState(storedBody, cfg.ToolFilter), changeNote), args.ID), nil, nil
 	}
 }
