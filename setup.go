@@ -114,9 +114,7 @@ func executeSetup(opts setupOptions, env setupEnv) error {
 	if len(clients) == 0 {
 		fmt.Fprintln(env.stdout, "No supported AI clients detected. Pass --clients (e.g. --clients claude-code,cursor).")
 		if opts.skills {
-			if err := runCommandOrDryRun(env, opts.dryRun, "npx", "-y", "skills", "add", "last9/last9-mcp-server"); err != nil {
-				return fmt.Errorf("install agent skills: %w", err)
-			}
+			return installSkills(env, opts.dryRun)
 		}
 		return nil
 	}
@@ -132,8 +130,8 @@ func executeSetup(opts setupOptions, env setupEnv) error {
 	}
 
 	if opts.skills {
-		if err := runCommandOrDryRun(env, opts.dryRun, "npx", "-y", "skills", "add", "last9/last9-mcp-server"); err != nil {
-			errs = append(errs, fmt.Errorf("install agent skills: %w", err))
+		if err := installSkills(env, opts.dryRun); err != nil {
+			errs = append(errs, err)
 		}
 	} else {
 		fmt.Fprintln(env.stdout, "\nOptional: install Last9 Agent Skills with:")
@@ -142,6 +140,13 @@ func executeSetup(opts setupOptions, env setupEnv) error {
 
 	fmt.Fprintln(env.stdout, "\nNext: complete OAuth sign-in in your client (for Claude Code, run /mcp and select last9).")
 	return errors.Join(errs...)
+}
+
+func installSkills(env setupEnv, dryRun bool) error {
+	if err := runCommandOrDryRun(env, dryRun, "npx", "-y", "skills", "add", "last9/last9-mcp-server"); err != nil {
+		return fmt.Errorf("install agent skills: %w", err)
+	}
+	return nil
 }
 
 func buildSetupURL(opts setupOptions) string {
