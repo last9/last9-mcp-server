@@ -148,8 +148,9 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 		}
 		heading += formatAlertConfigCount(page.total, unconfiguredOnly)
 
-		// Rules join one at a time and their KPIs are looked up as they join, so a page the byte
-		// cap cuts short wastes one lookup batch at most. The first always joins so paging advances.
+		// Rules join one at a time, looking up KPIs as they join, so a page the byte cap cuts short
+		// wastes one lookup batch at most. The first always joins (shortened to fit) so paging
+		// advances; a later rule that does not fit starts the next page whole.
 		details := alertConfigRuleDetails{entitiesByID: entitiesByID, channelsByID: entityChannelsByID, channelsErr: notificationChannelsErr}
 		kpis := newPageKPIResolver(client, cfg, page.rules)
 		budget := alertConfigPageBound(ctx) - alertConfigPagingNoteReserve - len(heading)
@@ -158,7 +159,11 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 			if !unconfiguredOnly {
 				kpis.resolve(ctx, i)
 			}
-			entry := formatAlertConfigRule(page.start+i+1, page.rules[i], details)
+			maxBytes := 0
+			if i == 0 {
+				maxBytes = max(budget, 1)
+			}
+			entry := formatAlertConfigRule(page.start+i+1, page.rules[i], details, maxBytes)
 			if budget -= len(entry); budget < 0 && i > 0 {
 				break
 			}

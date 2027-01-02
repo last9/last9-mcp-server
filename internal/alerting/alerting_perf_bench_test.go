@@ -385,7 +385,7 @@ func BenchmarkFormatAlertConfigRule(b *testing.B) {
 			var total int
 			for b.Loop() {
 				for i, rule := range rules {
-					total += len(formatAlertConfigRule(i+1, rule, details))
+					total += len(formatAlertConfigRule(i+1, rule, details, 0))
 				}
 			}
 			if total == 0 {

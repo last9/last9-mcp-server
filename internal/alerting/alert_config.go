@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/last9api"
@@ -856,8 +857,9 @@ func formatAlertGroupLabels(labels map[string]string) string {
 }
 
 // writeAlertRuleProperties renders the properties patch_alert sets, so a patch can be read
-// back; it writes nothing when no property has a value.
-func writeAlertRuleProperties(b *strings.Builder, rule AlertRule) {
+// back; it writes nothing when no property has a value. Values longer than a non-negative
+// textCap are shortened.
+func writeAlertRuleProperties(b *strings.Builder, rule AlertRule, textCap int) {
 	if len(rule.Properties) == 0 {
 		return
 	}
@@ -873,7 +875,7 @@ func writeAlertRuleProperties(b *strings.Builder, rule AlertRule) {
 				b.WriteString("  Properties:\n")
 				wroteHeader = true
 			}
-			fmt.Fprintf(b, "    %s: %s\n", k, value)
+			fmt.Fprintf(b, "    %s: %s\n", k, clipAlertRuleText(value, textCap))
 		}
 	}
 }
@@ -918,20 +920,55 @@ type alertConfigRuleDetails struct {
 	channelsErr  string
 }
 
-func formatAlertConfigRule(position int, rule AlertRule, details alertConfigRuleDetails) string {
+// formatAlertConfigRule renders one rule. A rule longer than maxBytes (when positive) has its
+// free text (names, expressions, PromQL, labels, properties) shortened, longest first, so the
+// structured fields after it survive and a page's cursor never points past a cut rule.
+func formatAlertConfigRule(position int, rule AlertRule, details alertConfigRuleDetails, maxBytes int) string {
+	entry := renderAlertConfigRule(position, rule, details, -1)
+	if maxBytes <= 0 || len(entry) <= maxBytes {
+		return entry
+	}
+	// The longest value each free-text field may keep; rendering grows with it.
+	textCap := sort.Search(len(entry), func(c int) bool {
+		return len(renderAlertConfigRule(position, rule, details, c)) > maxBytes
+	}) - 1
+	entry = renderAlertConfigRule(position, rule, details, max(textCap, 0))
+	// Marker digits make the length not quite monotonic in textCap; settle any overshoot.
+	for textCap > 0 && len(entry) > maxBytes {
+		textCap /= 2
+		entry = renderAlertConfigRule(position, rule, details, textCap)
+	}
+	return entry
+}
+
+// clipAlertRuleText keeps the first textCap bytes of s (on a rune boundary) and says how many
+// it dropped; a negative textCap keeps s whole.
+func clipAlertRuleText(s string, textCap int) string {
+	if textCap < 0 || len(s) <= textCap {
+		return s
+	}
+	cut := textCap
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return fmt.Sprintf("%s [truncated %d bytes]", s[:cut], len(s)-cut)
+}
+
+func renderAlertConfigRule(position int, rule AlertRule, details alertConfigRuleDetails, textCap int) string {
+	clip := func(s string) string { return clipAlertRuleText(s, textCap) }
 	var b strings.Builder
 	fmt.Fprintf(&b, "Alert Rule %d:\n", position)
 	fmt.Fprintf(&b, "  ID: %s\n", rule.ID)
-	fmt.Fprintf(&b, "  Rule Name: %s\n", rule.RuleName)
-	fmt.Fprintf(&b, "  Primary Indicator: %s\n", rule.PrimaryIndicator)
+	fmt.Fprintf(&b, "  Rule Name: %s\n", clip(rule.RuleName))
+	fmt.Fprintf(&b, "  Primary Indicator: %s\n", clip(rule.PrimaryIndicator))
 	if rule.Expression != "" {
-		fmt.Fprintf(&b, "  Expression: %s\n", rule.Expression)
+		fmt.Fprintf(&b, "  Expression: %s\n", clip(rule.Expression))
 	}
 	if rule.Condition != "" {
-		fmt.Fprintf(&b, "  Condition: %s\n", rule.Condition)
+		fmt.Fprintf(&b, "  Condition: %s\n", clip(rule.Condition))
 	}
 	if rule.AlertCondition != "" {
-		fmt.Fprintf(&b, "  Alert Condition: %s\n", rule.AlertCondition)
+		fmt.Fprintf(&b, "  Alert Condition: %s\n", clip(rule.AlertCondition))
 	}
 	if rule.EvalWindow > 0 {
 		fmt.Fprintf(&b, "  Eval Window: %d minutes\n", rule.EvalWindow)
@@ -945,11 +982,11 @@ func formatAlertConfigRule(position int, rule AlertRule, details alertConfigRule
 		sort.Strings(indicatorNames)
 		for _, indicatorName := range indicatorNames {
 			arg := rule.ExpressionArgs[indicatorName]
-			fmt.Fprintf(&b, "    %s (KPI ID: %s)\n", indicatorName, arg.ID)
+			fmt.Fprintf(&b, "    %s (KPI ID: %s)\n", clip(indicatorName), arg.ID)
 			if arg.LookupError != "" {
-				fmt.Fprintf(&b, "      PromQL: [lookup failed: %s]\n", arg.LookupError)
+				fmt.Fprintf(&b, "      PromQL: [lookup failed: %s]\n", clip(arg.LookupError))
 			} else if arg.PromQL != "" {
-				fmt.Fprintf(&b, "      PromQL: %s\n", arg.PromQL)
+				fmt.Fprintf(&b, "      PromQL: %s\n", clip(arg.PromQL))
 				if arg.Unit != "" {
 					fmt.Fprintf(&b, "      Unit: %s\n", arg.Unit)
 				}
@@ -960,7 +997,7 @@ func formatAlertConfigRule(position int, rule AlertRule, details alertConfigRule
 			}
 			sort.Strings(varKeys)
 			for _, k := range varKeys {
-				fmt.Fprintf(&b, "      Variable %s: %s\n", k, arg.Variables[k])
+				fmt.Fprintf(&b, "      Variable %s: %s\n", k, clip(arg.Variables[k]))
 			}
 		}
 	}
@@ -972,21 +1009,21 @@ func formatAlertConfigRule(position int, rule AlertRule, details alertConfigRule
 	fmt.Fprintf(&b, "  Entity ID: %s\n", rule.EntityID)
 
 	if entity, ok := details.entitiesByID[rule.EntityID]; ok {
-		fmt.Fprintf(&b, "  Alert Group: %s\n", entity.Name)
+		fmt.Fprintf(&b, "  Alert Group: %s\n", clip(entity.Name))
 		if entity.DataSourceName != "" {
-			fmt.Fprintf(&b, "  Data Source: %s\n", entity.DataSourceName)
+			fmt.Fprintf(&b, "  Data Source: %s\n", clip(entity.DataSourceName))
 		}
 		if len(entity.Metadata.Tags) > 0 {
-			fmt.Fprintf(&b, "  Tags: %s\n", strings.Join(entity.Metadata.Tags, ", "))
+			fmt.Fprintf(&b, "  Tags: %s\n", clip(strings.Join(entity.Metadata.Tags, ", ")))
 		}
 		if team := strings.TrimSpace(entity.Metadata.Team); team != "" {
-			fmt.Fprintf(&b, "  Team: %s\n", team)
+			fmt.Fprintf(&b, "  Team: %s\n", clip(team))
 		}
 		if tier := strings.TrimSpace(entity.Tier); tier != "" {
 			fmt.Fprintf(&b, "  Tier: %s\n", tier)
 		}
 		if formatted := formatAlertGroupLabels(entity.Metadata.Labels); formatted != "" {
-			fmt.Fprintf(&b, "  Labels: %s\n", formatted)
+			fmt.Fprintf(&b, "  Labels: %s\n", clip(formatted))
 		}
 	}
 
@@ -1009,7 +1046,7 @@ func formatAlertConfigRule(position int, rule AlertRule, details alertConfigRule
 		fmt.Fprintf(&b, "  Error Since: %s\n", errorTime)
 	}
 
-	writeAlertRuleProperties(&b, rule)
+	writeAlertRuleProperties(&b, rule, textCap)
 
 	createdTime := time.Unix(rule.CreatedAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
 	updatedTime := time.Unix(rule.UpdatedAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
