@@ -35,6 +35,19 @@ func TestAlertConfigRuleArguments(t *testing.T) {
 			}
 		}
 	}
+	// Enum filters are validated server-side, so the served contract must name
+	// every accepted value; otherwise agents learn them from a failed call.
+	for property, values := range map[string][]string{
+		"rule_type":                       {"static", "anomaly", "adaptive"},
+		"notification_channel_severities": {"breach", "threat"},
+	} {
+		served := tool.Description + "\n" + properties[property].(map[string]any)["description"].(string)
+		for _, value := range values {
+			if !strings.Contains(served, value) {
+				t.Errorf("get_alert_config does not document %s value %q", property, value)
+			}
+		}
+	}
 	for _, tc := range []struct {
 		args, want string
 		invalid    bool

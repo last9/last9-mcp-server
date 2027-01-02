@@ -25,6 +25,10 @@ var named = map[string][]string{
 		"get_exceptions",
 		"prometheus_instant_query",
 	},
+	"replay": {
+		"get_session_replay",
+		"search_replays",
+	},
 	"traces": {
 		"did_you_mean",
 		"get_service_profile",
@@ -144,6 +148,8 @@ var named = map[string][]string{
 		"get_rum_session",
 		"get_rum_network",
 		"get_trace_waterfall",
+		"get_session_replay",
+		"search_replays",
 	},
 	"grafana": {
 		"grafana_search_dashboards",
