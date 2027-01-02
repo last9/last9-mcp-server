@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -39,6 +40,32 @@ func TestQueryRangeRequestAndRows(t *testing.T) {
 	}
 	if len(rows) != 2 || rows[0].Metric["p75"] != 3096.0 || rows[1].Metric != nil || !strings.Contains(string(rows[1].Raw), `"TraceId":"abc"`) {
 		t.Errorf("rows = %+v", rows)
+	}
+}
+
+func TestQueryRangeOrderOption(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		gotOrders []string
+	)
+	c := waterfallTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotOrders = append(gotOrders, r.URL.Query().Get("order"))
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"data":{"result":[]}}`)
+	})
+
+	if _, err := QueryRange(context.Background(), c, QueryRangeInput{Start: 1, End: 2, Limit: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := QueryRange(context.Background(), c, QueryRangeInput{Start: 1, End: 2, Limit: 5, Order: "Duration"}); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotOrders) != 2 || gotOrders[0] != "Timestamp" || gotOrders[1] != "Duration" {
+		t.Fatalf("gotOrders = %v, want [Timestamp Duration]", gotOrders)
 	}
 }
 
