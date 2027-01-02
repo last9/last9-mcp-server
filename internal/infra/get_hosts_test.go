@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -165,5 +166,47 @@ func TestGetHostsHandler_KeepsSameInstanceInDifferentClustersSeparate(t *testing
 			t.Errorf("cluster %s: got host=%s cpu=%v mem=%v, want %+v", h.Cluster, h.Host, h.CPUPercent, h.MemoryPercent, w)
 		}
 		delete(want, h.Cluster)
+	}
+}
+
+// The dashboard's host detail page loads its metrics from the hostIP (the
+// instance label) and job query params, not from the path segment alone.
+func TestGetHostsHandler_LinksCarryHostDetailParams(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		metric := map[string]string{"instance": "10.0.0.1:9100", "cluster": "prod"}
+		if strings.Contains(body.Query, "node_uname_info") {
+			metric["nodename"] = "ip-10-0-0-1"
+			metric["job"] = "node-exporter"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]any{map[string]any{"metric": metric, "value": []any{float64(1700000000), "1"}}})
+	}))
+	defer srv.Close()
+
+	handler := NewGetHostsHandler(srv.Client(), testInfraConfig(srv.URL))
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetHostsArgs{})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	var out struct {
+		Hosts []HostSummary `json:"hosts"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(out.Hosts) != 1 {
+		t.Fatalf("expected 1 host, got %+v", out.Hosts)
+	}
+	u, err := url.Parse(out.Hosts[0].URL)
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	q := u.Query()
+	if u.Path != "/v2/organizations/acme/hosts/ip-10-0-0-1" || q.Get("hostIP") != "10.0.0.1:9100" || q.Get("job") != "node-exporter" {
+		t.Fatalf("host link misses detail params: %s", out.Hosts[0].URL)
 	}
 }
