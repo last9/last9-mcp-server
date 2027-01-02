@@ -113,6 +113,11 @@ func executeSetup(opts setupOptions, env setupEnv) error {
 	}
 	if len(clients) == 0 {
 		fmt.Fprintln(env.stdout, "No supported AI clients detected. Pass --clients (e.g. --clients claude-code,cursor).")
+		if opts.skills {
+			if err := runCommandOrDryRun(env, opts.dryRun, "npx", "-y", "skills", "add", "last9/last9-mcp-server"); err != nil {
+				return fmt.Errorf("install agent skills: %w", err)
+			}
+		}
 		return nil
 	}
 

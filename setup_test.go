@@ -287,3 +287,34 @@ func TestDefaultSetupEnvForwardsStdin(t *testing.T) {
 		t.Fatalf("child did not read forwarded stdin: %v (stderr: %s)", err, stderr.String())
 	}
 }
+
+func TestExecuteSetupRunsSkillsWhenNoClientsDetected(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		var ran [][]string
+		var stdout, stderr bytes.Buffer
+		env := setupEnv{
+			homeDir:  t.TempDir(),
+			stat:     os.Stat,
+			lookPath: func(string) (string, error) { return "", errors.New("not found") },
+			runCmd: func(name string, args ...string) error {
+				ran = append(ran, append([]string{name}, args...))
+				return nil
+			},
+			stdout: &stdout,
+			stderr: &stderr,
+		}
+		if err := executeSetup(setupOptions{skills: true, dryRun: dryRun}, env); err != nil {
+			t.Fatalf("dryRun=%v: executeSetup: %v", dryRun, err)
+		}
+		if dryRun {
+			if len(ran) != 0 {
+				t.Fatalf("dryRun=true executed commands: %v", ran)
+			}
+			continue
+		}
+		want := []string{"npx", "-y", "skills", "add", "last9/last9-mcp-server"}
+		if len(ran) != 1 || !slices.Equal(ran[0], want) {
+			t.Fatalf("ran = %v, want [%v]", ran, want)
+		}
+	}
+}
