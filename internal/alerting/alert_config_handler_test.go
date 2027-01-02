@@ -1018,8 +1018,8 @@ func sampleAlertConfigRules() AlertConfigResponse {
 }
 
 func TestFormatAlertConfigRuleShowsEnabledOnNoDataOnly(t *testing.T) {
-	enabled := formatAlertConfigRule(1, AlertRule{ID: "enabled", OnNoData: ptrString("alert")}, alertConfigRuleDetails{})
-	off := formatAlertConfigRule(2, AlertRule{ID: "off"}, alertConfigRuleDetails{})
+	enabled := formatAlertConfigRule(1, AlertRule{ID: "enabled", OnNoData: ptrString("alert")}, alertConfigRuleDetails{}, 0)
+	off := formatAlertConfigRule(2, AlertRule{ID: "off"}, alertConfigRuleDetails{}, 0)
 	if !strings.Contains(enabled, "On No Data: alert") || strings.Contains(off, "On No Data") {
 		t.Fatalf("enabled = %q, off = %q", enabled, off)
 	}

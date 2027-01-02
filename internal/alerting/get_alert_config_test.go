@@ -184,6 +184,55 @@ func TestGetAlertConfigCursorPagingReturnsEveryRuleOnce(t *testing.T) {
 	}
 }
 
+// A rule larger than the page on its own is listed with its free text shortened, so its
+// structured fields after that text survive and the page's cursor stays within the bound.
+func TestGetAlertConfigShortensOversizedRuleFreeText(t *testing.T) {
+	huge := strings.Repeat("x", 2*alertConfigResponseBound)
+	for name, oversize := range map[string]func(*AlertRule){
+		"description": func(r *AlertRule) { r.Properties["description"] = huge },
+		"expression":  func(r *AlertRule) { r.Expression = huge },
+		"rule name":   func(r *AlertRule) { r.RuleName = huge },
+		"many fields": func(r *AlertRule) {
+			r.Expression = huge[:alertConfigResponseBound/2]
+			r.Condition = huge[:alertConfigResponseBound/2]
+			r.Properties["description"] = huge[:alertConfigResponseBound/2]
+		},
+		// Short values leave no free text to shorten; the property count is what overflows.
+		"many short properties": func(r *AlertRule) {
+			for i := range alertConfigResponseBound / 8 {
+				r.Properties[fmt.Sprintf("p%05d", i)] = "v"
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rules := pagingRules(3, 120)
+			oversize(&rules[0])
+			state := pagingState(rules)
+
+			text := alertConfigText(t, state, GetAlertConfigArgs{})
+
+			if len(text) > alertConfigResponseBound {
+				t.Errorf("page is %d bytes, want at most %d", len(text), alertConfigResponseBound)
+			}
+			if got := listedIDs(text); !slices.Equal(got, ruleIDs(rules[:1])) {
+				t.Errorf("listed %v, want only the oversized rule", got)
+			}
+			for _, want := range []string{"  Severity: breach\n", "  Updated: ", "  Group Timeseries Notifications: false\n"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("oversized rule lost %q", want)
+				}
+			}
+			if !regexp.MustCompile(`\[truncated \d+ (bytes|properties)\]`).MatchString(text) {
+				t.Errorf("shortened text is not marked [truncated N bytes] or [truncated N properties]")
+			}
+			next := alertConfigText(t, state, GetAlertConfigArgs{Cursor: nextCursor(text)})
+			if got := listedIDs(next); !slices.Equal(got, ruleIDs(rules[1:])) {
+				t.Errorf("next page = %v, want the rules after the oversized one", got)
+			}
+		})
+	}
+}
+
 func TestGetAlertConfigCursorSurvivesDeletedRules(t *testing.T) {
 	rules := pagingRules(40, 0)
 	state := pagingState(rules)

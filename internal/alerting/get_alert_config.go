@@ -148,17 +148,22 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 		}
 		heading += formatAlertConfigCount(page.total, unconfiguredOnly)
 
-		// Rules join one at a time and their KPIs are looked up as they join, so a page the byte
-		// cap cuts short wastes one lookup batch at most. The first always joins so paging advances.
+		// Rules join one at a time, looking up KPIs as they join, so a page the byte cap cuts short
+		// wastes one lookup batch at most. The first always joins (shortened to fit) so paging
+		// advances; a later rule that does not fit starts the next page whole.
 		details := alertConfigRuleDetails{entitiesByID: entitiesByID, channelsByID: entityChannelsByID, channelsErr: notificationChannelsErr}
 		kpis := newPageKPIResolver(client, cfg, page.rules)
-		budget := alertConfigResponseBound - alertConfigPagingNoteReserve - len(heading)
+		budget := alertConfigPageBound(ctx) - alertConfigPagingNoteReserve - len(heading)
 		entries := make([]string, 0, len(page.rules))
 		for i := range page.rules {
 			if !unconfiguredOnly {
 				kpis.resolve(ctx, i)
 			}
-			entry := formatAlertConfigRule(page.start+i+1, page.rules[i], details)
+			maxBytes := 0
+			if i == 0 {
+				maxBytes = max(budget, 1)
+			}
+			entry := formatAlertConfigRule(page.start+i+1, page.rules[i], details, maxBytes)
 			if budget -= len(entry); budget < 0 && i > 0 {
 				break
 			}
@@ -179,6 +184,16 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 			},
 		}, nil, nil
 	}
+}
+
+// alertConfigPageBound keeps each page inside the server's response budget: the paging
+// note precedes the rules, so a page the budget cut would carry a cursor past the rules
+// it dropped.
+func alertConfigPageBound(ctx context.Context) int {
+	if budget, ok := utils.ResponseBudget(ctx); ok {
+		return min(alertConfigResponseBound, budget)
+	}
+	return alertConfigResponseBound
 }
 
 // alertConfigPage is the run of matching rules one call returns, in rule ID order.
