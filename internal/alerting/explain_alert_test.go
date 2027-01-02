@@ -3,6 +3,7 @@ package alerting
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -479,6 +480,63 @@ func TestExplainAlertHandler_DisclosesCorrelatedAlertWindowClamp(t *testing.T) {
 	if !found {
 		t.Fatalf("expected clamp disclosure warning, got %v", warnings)
 	}
+}
+
+func TestExplainAlertHandler_DisclosesCorrelatedAlertCaps(t *testing.T) {
+	runWithSiblings := func(t *testing.T, siblingCount, instanceCount int) map[string]any {
+		t.Helper()
+		instances := make([]any, instanceCount)
+		for i := range instances {
+			instances[i] = map[string]any{"state": "firing"}
+		}
+		rules := make([]any, siblingCount)
+		for i := range rules {
+			rules[i] = map[string]any{"rule_id": fmt.Sprintf("sibling-%d", i), "rule_name": "Sibling", "state": "firing", "alerts": instances}
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"alert_rules": rules})
+		}))
+		defer server.Close()
+
+		handler := NewExplainAlertHandler(server.Client(), testExplainAlertConfig(server.URL))
+		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ExplainAlertArgs{RuleID: "rule-1", LookbackMinutes: 60})
+		if err != nil {
+			t.Fatalf("handler error: %v", err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return out
+	}
+
+	t.Run("at caps", func(t *testing.T) {
+		out := runWithSiblings(t, explainAlertMaxCorrelated, explainAlertMaxSiblingInstances)
+		if siblings, _ := out["correlated_alerts"].([]any); len(siblings) != explainAlertMaxCorrelated {
+			t.Fatalf("expected %d siblings, got %d", explainAlertMaxCorrelated, len(siblings))
+		}
+		if explainAlertHasWarning(out, "correlated_alerts: showing") {
+			t.Fatalf("nothing was dropped; unexpected cap warning: %v", out["warnings"])
+		}
+	})
+
+	t.Run("over caps", func(t *testing.T) {
+		out := runWithSiblings(t, explainAlertMaxCorrelated+1, explainAlertMaxSiblingInstances+1)
+		siblings, _ := out["correlated_alerts"].([]any)
+		if len(siblings) != explainAlertMaxCorrelated {
+			t.Fatalf("expected %d siblings, got %d", explainAlertMaxCorrelated, len(siblings))
+		}
+		if alerts, _ := siblings[0].(map[string]any)["alerts"].([]any); len(alerts) != explainAlertMaxSiblingInstances {
+			t.Fatalf("expected %d instances per sibling, got %d", explainAlertMaxSiblingInstances, len(alerts))
+		}
+		if !explainAlertHasWarning(out, fmt.Sprintf("correlated_alerts: showing %d of %d firing rules", explainAlertMaxCorrelated, explainAlertMaxCorrelated+1)) {
+			t.Fatalf("expected rule cap warning, got %v", out["warnings"])
+		}
+		if !explainAlertHasWarning(out, fmt.Sprintf("up to %d instances per rule", explainAlertMaxSiblingInstances)) {
+			t.Fatalf("expected instance cap warning, got %v", out["warnings"])
+		}
+	})
 }
 
 func explainAlertSample(hh, mm int, firing float64) map[string]any {
