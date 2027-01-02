@@ -106,3 +106,64 @@ func TestGetHostsHandler_OmitsNonFiniteValues(t *testing.T) {
 		t.Fatalf("expected one host with no cpu/memory values, got %+v", out.Hosts)
 	}
 }
+
+// Two clusters can reuse one instance address; each must stay its own host
+// with its own metrics instead of being merged into one entry.
+func TestGetHostsHandler_KeepsSameInstanceInDifferentClustersSeparate(t *testing.T) {
+	series := func(cluster, nodename, value string) map[string]any {
+		metric := map[string]string{"instance": "10.0.0.1:9100", "cluster": cluster}
+		if nodename != "" {
+			metric["nodename"] = nodename
+		}
+		return map[string]any{"metric": metric, "value": []any{float64(1700000000), value}}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(body.Query, "node_uname_info"):
+			_ = json.NewEncoder(w).Encode([]any{series("a", "node-a", "1"), series("b", "node-b", "1")})
+		case strings.Contains(body.Query, "node_cpu_seconds_total"):
+			_ = json.NewEncoder(w).Encode([]any{series("a", "", "10"), series("b", "", "90")})
+		default:
+			_ = json.NewEncoder(w).Encode([]any{series("a", "", "20"), series("b", "", "80")})
+		}
+	}))
+	defer srv.Close()
+
+	handler := NewGetHostsHandler(srv.Client(), testInfraConfig(srv.URL))
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetHostsArgs{})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	var out struct {
+		Count int           `json:"count"`
+		Hosts []HostSummary `json:"hosts"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if out.Count != 2 || len(out.Hosts) != 2 {
+		t.Fatalf("expected 2 hosts, got %+v", out.Hosts)
+	}
+	want := map[string]struct {
+		host     string
+		cpu, mem float64
+	}{
+		"a": {"node-a", 10, 20},
+		"b": {"node-b", 90, 80},
+	}
+	for _, h := range out.Hosts {
+		w, ok := want[h.Cluster]
+		if !ok {
+			t.Fatalf("unexpected or duplicate cluster %q in %+v", h.Cluster, out.Hosts)
+		}
+		if h.Host != w.host || h.CPUPercent == nil || *h.CPUPercent != w.cpu || h.MemoryPercent == nil || *h.MemoryPercent != w.mem {
+			t.Errorf("cluster %s: got host=%s cpu=%v mem=%v, want %+v", h.Cluster, h.Host, h.CPUPercent, h.MemoryPercent, w)
+		}
+		delete(want, h.Cluster)
+	}
+}
