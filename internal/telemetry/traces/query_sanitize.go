@@ -118,6 +118,9 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 
 		if stageType == "filter" || stageType == "where" {
 			if query, ok := stage["query"]; ok {
+				if err := normalizeTraceFilterOperators(query, path+".query"); err != nil {
+					return err
+				}
 				if err := validateNotNullOperands(query, path+".query"); err != nil {
 					return err
 				}
@@ -181,9 +184,21 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 		}
 
 		if parser, _ := stage["parser"].(string); stageType == "parse" && parser == "regexp" {
-			if pattern, ok := stage["pattern"].(string); ok {
+			pattern, hasPattern := stage["pattern"].(string)
+			if hasPattern {
 				if err := utils.CheckPipelineRegex(pattern, path+".pattern"); err != nil {
 					return err
+				}
+			}
+			if labels, hasLabels := stage["labels"].(map[string]interface{}); hasLabels {
+				if telemetry.IsRedundantRegexpLabels(labels, pattern) {
+					delete(stage, "labels")
+				} else if badKey := telemetry.FindInvalidRegexpParseLabel(labels, pattern); badKey != "" {
+					return &tracePipelineError{
+						category: traceCategoryInvalidField,
+						path:     path + ".labels." + badKey,
+						msg:      telemetry.RegexpParseLabelErrorMessage(badKey, path+".labels"),
+					}
 				}
 			}
 		}
@@ -289,6 +304,9 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 	sanitized := make([]map[string]interface{}, 0, len(conditions))
 	for i, condition := range conditions {
 		path := fmt.Sprintf("%s[%d]", pathPrefix, i)
+		if err := normalizeTraceFilterOperators(condition, path); err != nil {
+			return nil, err
+		}
 		if err := validateNotNullOperands(condition, path); err != nil {
 			return nil, err
 		}
@@ -312,6 +330,36 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 		}
 	}
 	return sanitized, nil
+}
+
+func normalizeTraceFilterOperators(value interface{}, path string) error {
+	switch typed := value.(type) {
+	case []interface{}:
+		for i, item := range typed {
+			if err := normalizeTraceFilterOperators(item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	case map[string]interface{}:
+		normalized, err := telemetry.ValidateAndNormalizeFilterMap(typed, true)
+		if err != nil {
+			return &tracePipelineError{category: traceCategoryInvalidField, path: path, msg: err.Error()}
+		}
+		for k := range typed {
+			delete(typed, k)
+		}
+		for k, v := range normalized {
+			typed[k] = v
+		}
+		for key, item := range typed {
+			if _, isLogical := traceFilterLogicalOperators[key]; isLogical {
+				if err := normalizeTraceFilterOperators(item, path+"."+key); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func validateNotNullOperands(value interface{}, path string) error {
@@ -667,6 +715,44 @@ func validateTraceFilterCondition(value interface{}, path string) error {
 				continue
 			}
 			if _, isLogical := traceFilterLogicalOperators[key]; isLogical {
+				if key == "$and" || key == "$or" {
+					arr, ok := item.([]interface{})
+					if !ok || len(arr) == 0 {
+						return &tracePipelineError{
+							category: traceCategoryInvalidField,
+							path:     path + "." + key,
+							msg: fmt.Sprintf(
+								"empty %s condition at %s: %s must be a non-empty array of filter conditions — remove the empty %s or add at least one condition like {\"$eq\": [\"ServiceName\", \"checkout\"]}",
+								key, path+"."+key, key, key,
+							),
+						}
+					}
+				} else if key == "$not" {
+					switch notVal := item.(type) {
+					case []interface{}:
+						if len(notVal) == 0 {
+							return &tracePipelineError{
+								category: traceCategoryInvalidField,
+								path:     path + "." + key,
+								msg:      fmt.Sprintf("empty $not condition at %s: $not must be a non-empty array of filter conditions", path+"."+key),
+							}
+						}
+					case map[string]interface{}:
+						if len(notVal) == 0 {
+							return &tracePipelineError{
+								category: traceCategoryInvalidField,
+								path:     path + "." + key,
+								msg:      fmt.Sprintf("empty $not condition at %s: $not must contain a non-empty filter condition", path+"."+key),
+							}
+						}
+					default:
+						return &tracePipelineError{
+							category: traceCategoryInvalidField,
+							path:     path + "." + key,
+							msg:      fmt.Sprintf("invalid $not condition at %s: expected a condition object or non-empty array, got %T", path+"."+key, item),
+						}
+					}
+				}
 				if err := validateTraceFilterCondition(item, path+"."+key); err != nil {
 					return err
 				}

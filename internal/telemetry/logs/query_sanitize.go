@@ -153,11 +153,15 @@ func sanitizeLogCondition(value interface{}, path string, aliases logStageAliase
 		}
 		return sanitized, nil
 	case map[string]interface{}:
-		if hasInOrNinKey(typed) && len(typed) > 1 {
-			return expandSiblingLogInCondition(typed, path, aliases)
+		normalized, err := telemetry.ValidateAndNormalizeFilterMap(typed, false)
+		if err != nil {
+			return nil, newLogValidationError(LogValidationInvalidField, path, err.Error())
 		}
-		sanitized := make(map[string]interface{}, len(typed))
-		for key, item := range typed {
+		if hasInOrNinKey(normalized) && len(normalized) > 1 {
+			return expandSiblingLogInCondition(normalized, path, aliases)
+		}
+		sanitized := make(map[string]interface{}, len(normalized))
+		for key, item := range normalized {
 			if key == "$in" || key == "$nin" {
 				expandedKey, expandedVal, err := expandLogInCondition(key, item, path+"."+key, aliases)
 				if err != nil {
@@ -192,15 +196,48 @@ func sanitizeLogCondition(value interface{}, path string, aliases logStageAliase
 				)
 			}
 
+			if key == "$and" || key == "$or" {
+				arr, ok := item.([]interface{})
+				if !ok || len(arr) == 0 {
+					return nil, newLogValidationError(
+						LogValidationInvalidField,
+						path+"."+key,
+						fmt.Sprintf(
+							"empty %s condition at %s: %s must be a non-empty array of filter conditions — remove the empty %s or add at least one condition like {\"$eq\": [\"ServiceName\", \"checkout\"]}",
+							key, path+"."+key, key, key,
+						),
+					)
+				}
+			}
+
 			// Normalize map-form {"$not": {…}} to the documented single-element
 			// array form {"$not": [condition]} (logjson.md) so downstream
-			// inspectors see one canonical shape. The type check avoids
-			// double-wrapping an already-correct array. Only $not gets this:
-			// a single condition map is a natural way to express negation,
-			// whereas map-form $and/$or have no sensible single-operand reading.
+			// inspectors see one canonical shape.
 			if key == "$not" {
-				if _, isMap := item.(map[string]interface{}); isMap {
-					item = []interface{}{item}
+				switch notVal := item.(type) {
+				case map[string]interface{}:
+					if len(notVal) == 0 {
+						return nil, newLogValidationError(
+							LogValidationInvalidField,
+							path+"."+key,
+							fmt.Sprintf("empty $not condition at %s: $not must contain a non-empty filter condition", path+"."+key),
+						)
+					}
+					item = []interface{}{notVal}
+				case []interface{}:
+					if len(notVal) == 0 {
+						return nil, newLogValidationError(
+							LogValidationInvalidField,
+							path+"."+key,
+							fmt.Sprintf("empty $not condition at %s: $not must be a non-empty array of filter conditions", path+"."+key),
+						)
+					}
+				default:
+					return nil, newLogValidationError(
+						LogValidationInvalidField,
+						path+"."+key,
+						fmt.Sprintf("invalid $not condition at %s: expected a condition object or non-empty array, got %T", path+"."+key, item),
+					)
 				}
 			}
 			next, err := sanitizeLogCondition(item, path+"."+key, aliases)

@@ -16,8 +16,6 @@ var namedCapturePattern = regexp.MustCompile(`\(\?P<([^>]+)>`)
 // validNamedCaptureName is the Go regexp named-group alphabet (no `$`, hyphens, etc.).
 var validNamedCaptureName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-var positionalRegexpLabel = regexp.MustCompile(`^\$[1-9][0-9]*$`)
-
 var quotedJSONParseKey = regexp.MustCompile("^`[A-Za-z0-9_@][A-Za-z0-9_.@/-]*`$")
 
 // Validation error categories for fail-closed log pipeline checks.
@@ -587,43 +585,18 @@ func validateParseStage(stage map[string]interface{}, stagePath string) error {
 // keys. Bare keys that merely repeat a named capture are allowed because the
 // sanitizer drops them.
 func validateRegexpParseLabels(labels map[string]interface{}, pattern, path string) error {
-	if isRedundantRegexpLabels(labels, pattern) {
-		return nil
-	}
-	keys := make([]string, 0, len(labels))
-	for key := range labels {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		if !positionalRegexpLabel.MatchString(key) {
-			return newLogValidationError(
-				LogValidationInvalidField,
-				path+"."+key,
-				fmt.Sprintf(
-					"regexp parse labels key %q at %s must be a capture group number starting at $1 (e.g. \"$1\") — or omit labels: each (?P<name>…) capture is already available as attributes['name']; rename the capture group instead of aliasing it",
-					key, path,
-				),
-			)
-		}
+	if badKey := telemetry.FindInvalidRegexpParseLabel(labels, pattern); badKey != "" {
+		return newLogValidationError(
+			LogValidationInvalidField,
+			path+"."+badKey,
+			telemetry.RegexpParseLabelErrorMessage(badKey, path),
+		)
 	}
 	return nil
 }
 
 func isRedundantRegexpLabels(labels map[string]interface{}, pattern string) bool {
-	if len(labels) == 0 {
-		return false
-	}
-	captures := map[string]struct{}{}
-	for _, m := range namedCapturePattern.FindAllStringSubmatch(pattern, -1) {
-		captures[m[1]] = struct{}{}
-	}
-	for key, alias := range labels {
-		if _, ok := captures[key]; !ok || alias != key {
-			return false
-		}
-	}
-	return true
+	return telemetry.IsRedundantRegexpLabels(labels, pattern)
 }
 
 func validateRegexpNamedCaptures(pattern, path string) error {
@@ -753,7 +726,7 @@ func walkFilterForTraceFields(node interface{}, path string) error {
 	switch typed := node.(type) {
 	case map[string]interface{}:
 		for key, val := range typed {
-			switch key {
+			switch strings.ToLower(key) {
 			case "$and", "$or", "$not":
 				if err := walkFilterForTraceFields(val, path+"."+key); err != nil {
 					return err

@@ -1,9 +1,9 @@
 JSON stage array, **NOT SQL**. Stages `"type"`: `filter`|`parse`|`transform`|`aggregate`|`window_aggregate`; no `"stage"`/`"conditions"`.
 
 **Filter:** `[{"type":"filter","query":{"$and":[{"$eq":["StatusCode","STATUS_CODE_ERROR"]}]}}]`
-`$and`/`$or` of `$eq`/`$neq`/`$contains`/`$regex`/`$gt` `[field,value]`; string values, `$and`-wrap. No tags.
+`$and`/`$or` of `$eq`/`$neq`/`$contains`/`$notcontains`/`$regex`/`$notregex`/`$gt` `[field,value]`; string values, `$and`-wrap. No tags.
 
-**Pattern:** wildcards→`$regex` (RE2: no lookaround). Trace ID substring → `$contains` on `TraceId`.
+**Pattern:** wildcards→`$regex` (RE2: no lookaround); negate with `$notregex`. Trace ID substring → `$contains` on `TraceId`.
 
 **Existence:** scalar/attrs: `$neq` `""`; events: `$notnull`. No `$exists`.
 

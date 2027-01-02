@@ -2376,3 +2376,227 @@ func TestPrepareLogJSONQueryExpandsInAndNin(t *testing.T) {
 		}
 	})
 }
+
+func TestPrepareLogJSONQuery_ENG3599RealFailingSpans(t *testing.T) {
+	t.Run("normalizes filter operator casing typos", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			inputOp  string
+			wantOp   string
+			args     []interface{}
+		}{
+			{"$notContains", "$notContains", "$notcontains", []interface{}{"Body", "sending for execution"}},
+			{"$iContains", "$iContains", "$icontains", []interface{}{"Body", "timeout"}},
+			{"$containswords", "$containswords", "$containsWords", []interface{}{"Body", "error"}},
+			{"$iNotContains", "$iNotContains", "$inotcontains", []interface{}{"Body", "health"}},
+			{"$iRegex", "$iRegex", "$iregex", []interface{}{"Body", "timeout.*"}},
+			{"$notRegex", "$notRegex", "$notregex", []interface{}{"Body", "debug.*"}},
+			{"$iNotRegex", "$iNotRegex", "$inotregex", []interface{}{"Body", "trace.*"}},
+			{"$notContainsWords", "$notContainsWords", "$notcontainsWords", []interface{}{"Body", "ping"}},
+			{"$iContainsWords", "$iContainsWords", "$icontainsWords", []interface{}{"Body", "warn"}},
+			{"$iNotContainsWords", "$iNotContainsWords", "$inotcontainsWords", []interface{}{"Body", "ok"}},
+			{"$EQ", "$EQ", "$eq", []interface{}{"ServiceName", "checkout"}},
+			{"$NEQ", "$NEQ", "$neq", []interface{}{"SeverityText", "DEBUG"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := prepareLogJSONQuery([]map[string]interface{}{
+					{"type": "filter", "query": map[string]interface{}{tc.inputOp: tc.args}},
+				}, "logjson_query")
+				if err != nil {
+					t.Fatalf("prepareLogJSONQuery error = %v", err)
+				}
+				andList := got[0]["query"].(map[string]interface{})["$and"].([]interface{})
+				cond := andList[0].(map[string]interface{})
+				if _, ok := cond[tc.wantOp]; !ok {
+					t.Fatalf("expected canonical operator %q, got %#v", tc.wantOp, cond)
+				}
+			})
+		}
+	})
+
+	t.Run("normalizes logical operators and $in/$nin casing", func(t *testing.T) {
+		got, err := prepareLogJSONQuery([]map[string]interface{}{
+			{
+				"type": "filter",
+				"query": map[string]interface{}{
+					"$AND": []interface{}{
+						map[string]interface{}{"$IN": []interface{}{"ServiceName", []interface{}{"api", "worker"}}},
+						map[string]interface{}{"$OR": []interface{}{
+							map[string]interface{}{"$notContains": []interface{}{"Body", "sending for execution"}},
+							map[string]interface{}{"$NOT": map[string]interface{}{"$EQ": []interface{}{"SeverityText", "DEBUG"}}},
+						}},
+						map[string]interface{}{"$NIN": []interface{}{"attributes['env']", []interface{}{"dev"}}},
+					},
+				},
+			},
+		}, "logjson_query")
+		if err != nil {
+			t.Fatalf("prepareLogJSONQuery error = %v", err)
+		}
+		query := got[0]["query"].(map[string]interface{})
+		andList, ok := query["$and"].([]interface{})
+		if !ok || len(andList) != 3 {
+			t.Fatalf("expected canonical $and with 3 conditions, got %#v", query)
+		}
+		if _, ok := andList[0].(map[string]interface{})["$or"]; !ok {
+			t.Fatalf("expected $IN to expand to $or, got %#v", andList[0])
+		}
+		if _, ok := andList[2].(map[string]interface{})["$neq"]; !ok {
+			t.Fatalf("expected single-value $NIN to expand to $neq, got %#v", andList[2])
+		}
+	})
+
+	t.Run("rejects colliding case-variant operators in same map", func(t *testing.T) {
+		_, err := prepareLogJSONQuery([]map[string]interface{}{
+			{
+				"type": "filter",
+				"query": map[string]interface{}{
+					"$notContains": []interface{}{"Body", "a"},
+					"$notcontains": []interface{}{"Body", "b"},
+				},
+			},
+		}, "logjson_query")
+		if err == nil || !strings.Contains(err.Error(), "conflicting filter operators") {
+			t.Fatalf("expected conflicting filter operators error, got %v", err)
+		}
+	})
+
+	t.Run("auto-wraps unwrapped filter query and rejects empty logical operators", func(t *testing.T) {
+		got, err := prepareLogJSONQuery([]map[string]interface{}{
+			{"type": "filter", "query": map[string]interface{}{"$regex": []interface{}{"Body", "merchantId"}}},
+		}, "logjson_query")
+		if err != nil {
+			t.Fatalf("prepareLogJSONQuery error = %v", err)
+		}
+		andList, ok := got[0]["query"].(map[string]interface{})["$and"].([]interface{})
+		if !ok || len(andList) != 1 {
+			t.Fatalf("expected wrapped $and with 1 condition, got %#v", got[0]["query"])
+		}
+
+		for _, tc := range []struct {
+			name     string
+			query    map[string]interface{}
+			wantPath string
+		}{
+			{"empty $and", map[string]interface{}{"$and": []interface{}{}}, "logjson_query[0].query.$and"},
+			{"empty $or", map[string]interface{}{"$or": []interface{}{}}, "logjson_query[0].query.$or"},
+			{"empty $not array", map[string]interface{}{"$not": []interface{}{}}, "logjson_query[0].query.$not"},
+			{"empty $not map", map[string]interface{}{"$not": map[string]interface{}{}}, "logjson_query[0].query.$not"},
+			{"nested empty $or", map[string]interface{}{"$and": []interface{}{
+				map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}},
+				map[string]interface{}{"$or": []interface{}{}},
+			}}, "logjson_query[0].query.$and[1].$or"},
+			{"non-array $and", map[string]interface{}{"$and": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}, "logjson_query[0].query.$and"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := prepareLogJSONQuery([]map[string]interface{}{{"type": "filter", "query": tc.query}}, "logjson_query")
+				if err == nil {
+					t.Fatalf("expected error for %s, got nil", tc.name)
+				}
+				var valErr *LogPipelineValidationError
+				if !errors.As(err, &valErr) {
+					t.Fatalf("expected LogPipelineValidationError, got %T: %v", err, err)
+				}
+				if valErr.Path != tc.wantPath {
+					t.Fatalf("path = %q, want %q (err=%v)", valErr.Path, tc.wantPath, err)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects invalid regexes including real span patterns and mistyped operators", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			stages   []map[string]interface{}
+			wantPath string
+		}{
+			{
+				name: "unclosed paren in regexp parse",
+				stages: []map[string]interface{}{
+					{"type": "parse", "parser": "regexp", "field": "Body", "pattern": `VALUES ('(?P<o>[0-9a-f-]{36})'`},
+				},
+				wantPath: "logjson_query[0].pattern",
+			},
+			{
+				name: "unclosed paren in mistyped $iRegex",
+				stages: []map[string]interface{}{
+					{"type": "filter", "query": map[string]interface{}{"$iRegex": []interface{}{"Body", `VALUES ('(?P<o>[0-9a-f-]{36})'`}}},
+				},
+				wantPath: "logjson_query[0].query.$iregex[1]",
+			},
+			{
+				name: "invalid regex in $notregex",
+				stages: []map[string]interface{}{
+					{"type": "filter", "query": map[string]interface{}{"$notregex": []interface{}{"Body", `[unclosed`}}},
+				},
+				wantPath: "logjson_query[0].query.$notregex[1]",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := prepareLogJSONQuery(tc.stages, "logjson_query")
+				if err == nil || !strings.Contains(err.Error(), tc.wantPath) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantPath, err)
+				}
+			})
+		}
+	})
+
+	t.Run("regexp parse labels alignment with backend", func(t *testing.T) {
+		got, err := prepareLogJSONQuery([]map[string]interface{}{
+			{"type": "parse", "parser": "regexp", "pattern": `(?P<acct>\w+) pid=(\d+)`, "labels": map[string]interface{}{"acct": "acct"}},
+		}, "logjson_query")
+		if err != nil {
+			t.Fatalf("unexpected error for redundant labels: %v", err)
+		}
+		if _, hasLabels := got[0]["labels"]; hasLabels {
+			t.Fatalf("expected redundant labels to be stripped, got %#v", got[0]["labels"])
+		}
+
+		gotPos, err := prepareLogJSONQuery([]map[string]interface{}{
+			{"type": "parse", "parser": "regexp", "pattern": `(?P<acct>\w+) pid=(\d+)`, "labels": map[string]interface{}{"$1": "pid"}},
+		}, "logjson_query")
+		if err != nil {
+			t.Fatalf("unexpected error for $1 label: %v", err)
+		}
+		if gotPos[0]["labels"].(map[string]interface{})["$1"] != "pid" {
+			t.Fatalf("expected $1 label preserved, got %#v", gotPos[0]["labels"])
+		}
+
+		for _, badLabels := range []map[string]interface{}{
+			{"pid": "$1"},
+			{"$0": "pid"},
+			{"$acct": "acct"},
+		} {
+			_, err := prepareLogJSONQuery([]map[string]interface{}{
+				{"type": "parse", "parser": "regexp", "pattern": `(?P<acct>\w+) pid=(\d+)`, "labels": badLabels},
+			}, "logjson_query")
+			if err == nil || !strings.Contains(err.Error(), "omit labels") {
+				t.Fatalf("expected rejection for %#v, got %v", badLabels, err)
+			}
+		}
+	})
+}
+
+func TestGetLogsHandler_RejectsEmptyLogicalOperatorBeforeAPICall(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "should not be called", http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	handler := NewGetLogsHandler(srv.Client(), testLogsConfig(srv.URL))
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+		LogjsonQuery: []map[string]interface{}{
+			{"type": "filter", "query": map[string]interface{}{"$and": []interface{}{}}},
+		},
+		LookbackMinutes: 5,
+	})
+	if err == nil || !strings.Contains(err.Error(), "empty $and") {
+		t.Fatalf("expected empty $and error, got %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("expected 0 API calls, got %d", calls.Load())
+	}
+}
