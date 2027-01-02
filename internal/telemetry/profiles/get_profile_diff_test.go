@@ -291,6 +291,47 @@ func TestGetProfileDiffHandler_Validation(t *testing.T) {
 	}
 }
 
+// Each window error must name that window's own arguments; the generic
+// start_time_iso wording leaves the caller guessing which window is wrong.
+func TestGetProfileDiffHandler_InvalidWindowNamesWindow(t *testing.T) {
+	const good0, good1 = "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"
+	tests := []struct {
+		name                   string
+		bStart, bEnd           string
+		cStart, cEnd           string
+		want                   string
+		unwantedGenericArgName string
+	}{
+		{"baseline inverted", good1, good0, good0, good1, "baseline_start_time_iso must be before baseline_end_time_iso", " start_time_iso"},
+		{"comparison inverted", good0, good1, good1, good0, "comparison_start_time_iso must be before comparison_end_time_iso", " start_time_iso"},
+		{"baseline start malformed", "garbage", good1, good0, good1, `invalid baseline_start_time_iso "garbage"`, " start_time_iso"},
+		{"baseline end malformed", good0, "garbage", good0, good1, `invalid baseline_end_time_iso "garbage"`, " end_time_iso"},
+		{"comparison start malformed", good0, good1, "garbage", good1, `invalid comparison_start_time_iso "garbage"`, " start_time_iso"},
+		{"comparison end malformed", good0, good1, good0, "garbage", `invalid comparison_end_time_iso "garbage"`, " end_time_iso"},
+	}
+	handler := NewGetProfileDiffHandler(http.DefaultClient, testCfg("http://127.0.0.1"))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetProfileDiffArgs{
+				Service:                "api",
+				BaselineStartTimeISO:   tt.bStart,
+				BaselineEndTimeISO:     tt.bEnd,
+				ComparisonStartTimeISO: tt.cStart,
+				ComparisonEndTimeISO:   tt.cEnd,
+			})
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error %q does not contain %q", err, tt.want)
+			}
+			if strings.Contains(err.Error(), tt.unwantedGenericArgName) {
+				t.Fatalf("error %q names the generic %q argument", err, strings.TrimSpace(tt.unwantedGenericArgName))
+			}
+		})
+	}
+}
+
 func TestProfilePipeline_LockHeapAndTraceSpanFilters(t *testing.T) {
 	for _, pt := range []string{"lock", "heap"} {
 		parsed, err := parseProfileType(pt)
