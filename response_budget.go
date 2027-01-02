@@ -343,6 +343,9 @@ func truncateJSONObject(raw []byte, b textBudget) (string, bool) {
 	return truncateObjectStrings(obj, b)
 }
 
+// An empty prefix fails: when even the first item cannot fit, callers fall
+// back to trimming strings, which keeps that item and its cursor instead of
+// returning a page with nothing to follow.
 func longestFittingPrefix(items []json.RawMessage, b textBudget, build func([]json.RawMessage, TruncationMetadata) map[string]any) (string, bool) {
 	total := len(items)
 	render := func(n int) (string, bool) {
@@ -353,7 +356,7 @@ func longestFittingPrefix(items []json.RawMessage, b textBudget, build func([]js
 		_, ok := render(n)
 		return !ok
 	}) - 1
-	if n < 0 {
+	if n < 1 {
 		return "", false
 	}
 	return render(n)

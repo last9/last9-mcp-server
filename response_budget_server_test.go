@@ -78,12 +78,44 @@ func TestResponseBudgetKeepsDashboardPagingComplete(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(dashboards)
 	})
 
+	seen := followDashboardCursors(t, session, 2000, total)
+	for i := range total {
+		if id := fmt.Sprintf("dash-%03d", i); seen[id] != 1 {
+			t.Errorf("%s seen %d times, want once", id, seen[id])
+		}
+	}
+}
+
+// A dashboard that alone exceeds the budget must not end paging: the page
+// keeps it (name shortened) and its cursor, so later dashboards stay reachable.
+func TestResponseBudgetPagesPastOversizedDashboard(t *testing.T) {
+	t.Setenv(maxToolResponseBytesEnv, "2000")
+	dashboards := []map[string]any{
+		{"id": "dash-long", "name": strings.Repeat("n", 3000)},
+		{"id": "dash-short", "name": "Short"},
+	}
+	session := connectBudgetSession(t, "list_dashboards", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(dashboards)
+	})
+
+	seen := followDashboardCursors(t, session, 2000, len(dashboards))
+	for _, id := range []string{"dash-long", "dash-short"} {
+		if seen[id] != 1 {
+			t.Errorf("%s seen %d times, want once", id, seen[id])
+		}
+	}
+}
+
+// followDashboardCursors pages list_dashboards until next_cursor runs out,
+// checking each page fits the budget, and counts every dashboard ID seen.
+func followDashboardCursors(t *testing.T, session *mcp.ClientSession, budget, total int) map[string]int {
+	t.Helper()
 	seen := map[string]int{}
 	args := map[string]any{}
 	for page := 0; page <= total; page++ {
 		text := callBudgetTool(t, session, "list_dashboards", args)
-		if len(text) > 2000 {
-			t.Fatalf("page %d is %d bytes, over the 2000-byte budget", page, len(text))
+		if len(text) > budget {
+			t.Fatalf("page %d is %d bytes, over the %d-byte budget", page, len(text), budget)
 		}
 		var body struct {
 			Dashboards []struct {
@@ -102,11 +134,7 @@ func TestResponseBudgetKeepsDashboardPagingComplete(t *testing.T) {
 		}
 		args = map[string]any{"cursor": body.NextCursor}
 	}
-	for i := range total {
-		if id := fmt.Sprintf("dash-%03d", i); seen[id] != 1 {
-			t.Errorf("%s seen %d times, want once", id, seen[id])
-		}
-	}
+	return seen
 }
 
 func TestResponseBudgetKeepsNestedGrafanaDashboardValidJSON(t *testing.T) {
