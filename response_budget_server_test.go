@@ -146,6 +146,9 @@ func TestResponseBudgetKeepsAlertConfigPagingComplete(t *testing.T) {
 			args := map[string]any{}
 			for page := 0; page <= len(rules); page++ {
 				text := callBudgetTool(t, session, "get_alert_config", args)
+				if strings.Contains(text, "[TRUNCATED:") {
+					t.Errorf("page %d was cut by the budget; its rules must fit whole or shortened:\n%.300s", page, text)
+				}
 				for _, m := range alertRuleIDLine.FindAllStringSubmatch(text, -1) {
 					seen[m[1]]++
 				}
