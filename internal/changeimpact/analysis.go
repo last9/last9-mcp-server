@@ -32,23 +32,27 @@ const (
 
 // Request is one change to analyze. Env is exact; empty means every
 // environment. Zero window lengths take their defaults and others are clamped
-// to 30..120 minutes; a zero Now means time.Now.
+// to 30..120 minutes; a zero Now means utils.Now.
 type Request struct {
 	Service         string
 	Env             string
 	Change          time.Time
+	ChangeSummary   string
+	ChangeComment   string
 	BaselineMinutes int
 	AfterMinutes    int
 	Now             time.Time
 }
 
 type Report struct {
-	Service    string `json:"service"`
-	Env        string `json:"env,omitempty"`
-	ChangeTime string `json:"change_time"`
-	Verdict    string `json:"verdict"`
-	Reason     string `json:"reason"`
-	Note       string `json:"note,omitempty"`
+	Service       string `json:"service"`
+	Env           string `json:"env,omitempty"`
+	ChangeTime    string `json:"change_time"`
+	ChangeSummary string `json:"change_summary,omitempty"`
+	ChangeComment string `json:"change_comment,omitempty"`
+	Verdict       string `json:"verdict"`
+	Reason        string `json:"reason"`
+	Note          string `json:"note,omitempty"`
 	// Regressions lists each trigger behind a "regression likely" verdict, in
 	// reason's order; it is empty for the other verdicts.
 	Regressions   []Regression       `json:"regressions"`
@@ -182,6 +186,8 @@ func Analyze(ctx context.Context, client *http.Client, cfg models.Config, req Re
 		Service:       req.Service,
 		Env:           req.Env,
 		ChangeTime:    req.Change.UTC().Format(time.RFC3339),
+		ChangeSummary: req.ChangeSummary,
+		ChangeComment: req.ChangeComment,
 		Windows:       w.public(),
 		DrillDown:     drillDowns(req, w, cfg.ToolFilter.Tools),
 		Thresholds:    reportThresholds(),
@@ -191,7 +197,7 @@ func Analyze(ctx context.Context, client *http.Client, cfg models.Config, req Re
 			TraceAttributes: TraceDeviations{Items: []traces.AttributeDeviation{}},
 		},
 		Alerts: AlertsSection{Started: []StartedAlert{}},
-		DashboardURL: deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAPMServiceLink(
+		DashboardURL: deeplink.NewBuilderForConfig(cfg).BuildAPMServiceLink(
 			w.baseline.Start.UnixMilli(), w.after.End.UnixMilli(), req.Service, deeplink.APMCatalogEnvExact(req.Env), ""),
 	}
 

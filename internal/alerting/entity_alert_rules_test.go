@@ -51,11 +51,20 @@ func newEntityAlertRulesTestServer(t *testing.T, state *entityAlertRulesTestServ
 			}
 		}
 
-		// /entities/{entityID}/kpis/{kpiID}
-		if strings.HasPrefix(r.URL.Path, "/entities/") && strings.Contains(r.URL.Path, "/kpis/") {
+		// /entities/{entityID}/kpis and /entities/{entityID}/kpis/{kpiID}
+		if strings.HasPrefix(r.URL.Path, "/entities/") {
 			parts := strings.Split(r.URL.Path, "/")
-			// ["", "entities", entityID, "kpis", kpiID]
-			if len(parts) == 5 {
+			if len(parts) == 4 && parts[3] == "kpis" {
+				kpis := make([]kpiResponse, 0, len(state.kpiResponses))
+				for _, kpi := range state.kpiResponses {
+					kpis = append(kpis, kpi)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(kpis)
+				return
+			}
+			if len(parts) == 5 && parts[3] == "kpis" {
 				kpiID := parts[4]
 				if kpi, ok := state.kpiResponses[kpiID]; ok {
 					w.Header().Set("Content-Type", "application/json")
@@ -346,5 +355,15 @@ func TestGetEntityAlertRulesHandler_APIError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), fmt.Sprintf("%d", http.StatusInternalServerError)) {
 		t.Fatalf("expected 500 in error, got: %v", err)
+	}
+}
+
+func TestFormatEntityAlertRulesResponseShowsEnabledOnNoDataOnly(t *testing.T) {
+	got := formatEntityAlertRulesResponse(AlertConfigResponse{
+		{ID: "enabled", OnNoData: ptrString("alert")},
+		{ID: "off"},
+	})
+	if strings.Count(got, "On No Data: alert") != 1 {
+		t.Fatalf("output = %q", got)
 	}
 }

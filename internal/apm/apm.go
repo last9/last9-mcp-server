@@ -7,12 +7,11 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"time"
 
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 )
 
 // firstNonEmpty returns the first non-empty string, enabling canonical-wins
@@ -31,76 +30,14 @@ type apiPromInstantResp []struct {
 	Value  []any             `json:"value"`
 }
 
-type apiPromRangeResp []struct {
-	Metric map[string]string `json:"metric"`
-	Values [][]any           `json:"values"`
-}
-
 // Input structs for MCP SDK handlers
-type ServiceEnvironmentsArgs struct {
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
-	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Optional service name to filter environments for (e.g. my-api). When omitted, returns environments across all services."`
-}
-
-type ServicePerformanceDetailsArgs struct {
-	ServiceName     string  `json:"service_name" jsonschema:"(Required) Name of the service to get performance details for"`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
-	Env             string  `json:"env,omitempty" jsonschema:"(Optional) Exact environment name, e.g. production. Default all environments (empty or .*). Anchored forms like ^production$ are accepted and matched exactly. Alternation (a|b) and wildcards (prod.*) are rejected; list names with get_service_environments, or use get_service_summary for regex matching."`
-	TopN            int     `json:"top_n,omitempty" jsonschema:"Max entries to return for top_operations_by_response_time, top_operations_by_error_rate, and top_errors (default: 10). Values above 100 clamp to 100."`
-}
-
-type ServiceOperationsSummaryArgs struct {
-	ServiceName     string  `json:"service_name" jsonschema:"(Required) Name of the service to get operations summary for"`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
-	Env             string  `json:"env,omitempty" jsonschema:"(Optional) Exact environment name, e.g. production. Default all environments (empty or .*). Anchored forms like ^production$ are accepted and matched exactly. Alternation (a|b) and wildcards (prod.*) are rejected; list names with get_service_environments, or use get_service_summary for regex matching."`
-}
 
 type ServiceDependencyGraphArgs struct {
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
-	Env             string  `json:"env,omitempty" jsonschema:"(Optional) Exact environment name, e.g. production. Default all environments (empty or .*). Anchored forms like ^production$ are accepted and matched exactly. Alternation (a|b) and wildcards (prod.*) are rejected; list names with get_service_environments, or use get_service_summary for regex matching."`
-	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Service name to focus on in the dependency graph (e.g. api-service)"`
-}
-
-type PromqlRangeQueryArgs struct {
-	Query           string  `json:"query" jsonschema:"(Required) PromQL query to execute"`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
-	Datasource      string  `json:"datasource,omitempty" jsonschema:"Name of the datasource to query. If omitted, uses the default configured datasource."`
-}
-
-type PromqlInstantQueryArgs struct {
-	Query           string  `json:"query" jsonschema:"(Required) PromQL query to execute"`
-	TimeISO         string  `json:"time_iso,omitempty" jsonschema:"Evaluation time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). If omitted, defaults to now or now-lookback_minutes."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now when time_iso is omitted (default: 0, minimum: 1)."`
-	Datasource      string  `json:"datasource,omitempty" jsonschema:"Name of the datasource to query. If omitted, uses the default configured datasource."`
-}
-
-type PromqlLabelValuesArgs struct {
-	MatchQuery      string  `json:"match_query,omitempty" jsonschema:"PromQL query to match series (e.g. up{job=\"prometheus\"})"`
-	Match           string  `json:"match,omitempty" jsonschema:"Alias of match_query (matches the Prometheus API's match parameter); ignored when match_query is set."`
-	Label           string  `json:"label" jsonschema:"(Required) Label name to get values for"`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). For daily or sparse metrics use a wider window such as 5760 (4 days)."`
-	Datasource      string  `json:"datasource,omitempty" jsonschema:"Name of the datasource to query. If omitted, uses the default configured datasource."`
-}
-
-type PromqlLabelsArgs struct {
-	MatchQuery      string  `json:"match_query,omitempty" jsonschema:"PromQL query to match series (e.g. up{job=\"prometheus\"})"`
-	Match           string  `json:"match,omitempty" jsonschema:"Alias of match_query (matches the Prometheus API's match parameter); ignored when match_query is set."`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
-	Datasource      string  `json:"datasource,omitempty" jsonschema:"Name of the datasource to query. If omitted, uses the default configured datasource."`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Ignored with both bounds."`
+	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. No other regex."`
+	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Service to inspect"`
 }
 
 func resolveTimeRange(startTimeISO, endTimeISO string, lookbackMinutes float64) (int64, int64, error) {
@@ -123,30 +60,6 @@ func resolveTimeRange(startTimeISO, endTimeISO string, lookbackMinutes float64) 
 	return startTime.Unix(), endTime.Unix(), nil
 }
 
-func resolveInstantQueryTime(timeISO string, lookbackMinutes float64) (int64, error) {
-	if timeISO != "" {
-		_, endTime, err := utils.GetTimeRange(map[string]interface{}{
-			"end_time_iso": timeISO,
-		}, utils.DefaultLookbackMinutes)
-		if err != nil {
-			return 0, fmt.Errorf("invalid time_iso format: %w", err)
-		}
-		return endTime.Unix(), nil
-	}
-
-	if lookbackMinutes != 0 {
-		startTime, _, err := utils.GetTimeRange(map[string]interface{}{
-			"lookback_minutes": lookbackMinutes,
-		}, utils.DefaultLookbackMinutes)
-		if err != nil {
-			return 0, err
-		}
-		return startTime.Unix(), nil
-	}
-
-	return time.Now().UTC().Unix(), nil
-}
-
 type TimeSeriesPoint struct {
 	Timestamp uint64  `json:"timestamp"`
 	Value     float64 `json:"value"`
@@ -160,6 +73,11 @@ type TimeSeries struct {
 type PromRangeResponse struct {
 	Metric map[string]string `json:"metric"`
 	Values [][]any           `json:"values"`
+}
+
+type PromInstantResponse struct {
+	Metric map[string]string `json:"metric"`
+	Value  []any             `json:"value" jsonschema:"Pair of Unix timestamp in seconds and sample value"`
 }
 
 func parsePromTimeSeries(respBody []byte) ([]TimeSeries, error) {
@@ -223,262 +141,62 @@ func resolveDatasourceCfg(cfg models.Config, datasourceName string) (models.Conf
 	return cfg, nil
 }
 
-func promToolError(resp *http.Response, op string) (*mcp.CallToolResult, any, error) {
-	err := utils.NewUpstreamHTTPError(resp, op)
-	return utils.ToolErrorResult(err.Error()), nil, nil
-}
-
 func promErr(resp *http.Response, op string) error {
 	return utils.NewUpstreamHTTPError(resp, op)
 }
 
-func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PromqlRangeQueryArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, req *mcp.CallToolRequest, args PromqlRangeQueryArgs) (*mcp.CallToolResult, any, error) {
-		query := args.Query
-		if query == "" {
-			return nil, nil, fmt.Errorf("query is required")
-		}
+const (
+	// Cap per-call fanout so all independent ops-summary/dep-graph queries run
+	// in one round-trip while bounding goroutines and upstream burst pressure.
+	promInstantQueryLimit = 12
+	maxPromDrainBytes     = 64 << 10
+)
 
-		startTimeParam, endTimeParam, err := resolveTimeRange(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		queryCfg, err := resolveDatasourceCfg(cfg, args.Datasource)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		httpResp, err := utils.MakePromRangeAPIQuery(ctx, client, query, startTimeParam, endTimeParam, queryCfg, utils.PromResolution{})
-		if err != nil {
-			return nil, nil, err
-		}
-		if httpResp == nil {
-			return nil, nil, fmt.Errorf("received nil response from Prometheus")
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return promToolError(httpResp, "Prometheus range query")
-		}
-		// return the response body string as the content without parsing
-		responseBodyBytes, err := io.ReadAll(httpResp.Body)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read response body: %w", err)
-		}
-
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{
-				&mcp.TextContent{
-					Text: string(responseBodyBytes),
-				},
-			},
-		}, nil, nil
-	}
+type promInstantFetcher struct {
+	client  *http.Client
+	cfg     models.Config
+	op      string
+	endTime int64
 }
 
-func NewPromqlInstantQueryHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PromqlInstantQueryArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, req *mcp.CallToolRequest, args PromqlInstantQueryArgs) (*mcp.CallToolResult, any, error) {
-		query := args.Query
-		if query == "" {
-			return nil, nil, fmt.Errorf("query is required")
-		}
-
-		timeParam, err := resolveInstantQueryTime(args.TimeISO, args.LookbackMinutes)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		queryCfg, err := resolveDatasourceCfg(cfg, args.Datasource)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		httpResp, err := utils.MakePromInstantAPIQuery(ctx, client, query, timeParam, queryCfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		if httpResp == nil {
-			return nil, nil, fmt.Errorf("received nil response from Prometheus")
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return promToolError(httpResp, "Prometheus instant query")
-		}
-		responseBodyBytes, err := io.ReadAll(httpResp.Body)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read response body: %w", err)
-		}
-
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{
-				&mcp.TextContent{
-					Text: string(responseBodyBytes),
-				},
-			},
-		}, nil, nil
+func (f promInstantFetcher) fetch(ctx context.Context, query string) (apiPromInstantResp, error) {
+	httpResp, err := utils.MakePromInstantAPIQuery(ctx, f.client, query, f.endTime, f.cfg)
+	if err != nil {
+		return nil, err
 	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(httpResp.Body, maxPromDrainBytes))
+		_ = httpResp.Body.Close()
+	}()
+	if httpResp.StatusCode != http.StatusOK {
+		return nil, promErr(httpResp, f.op)
+	}
+	var parsed apiPromInstantResp
+	if err := json.NewDecoder(httpResp.Body).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
+	}
+	return parsed, nil
 }
 
-// tool handler to make the query
-// sum by (env)(last_over_time(domain_attributes_count))
-// iterate over the values of `env` label and return the unique values
-func NewServiceEnvironmentsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ServiceEnvironmentsArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, req *mcp.CallToolRequest, args ServiceEnvironmentsArgs) (*mcp.CallToolResult, any, error) {
-		startTimeParam, endTimeParam, err := resolveTimeRange(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		var matchQuery string
-		if args.ServiceName != "" {
-			matchQuery = fmt.Sprintf("domain_attributes_count{span_kind='SPAN_KIND_SERVER',service_name=%q}", args.ServiceName)
-		} else {
-			matchQuery = "domain_attributes_count{span_kind='SPAN_KIND_SERVER'}"
-		}
-		httpResp, err := utils.MakePromLabelValuesAPIQuery(ctx, client, "env", matchQuery, startTimeParam, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		if httpResp == nil {
-			return nil, nil, fmt.Errorf("received nil response from Prometheus")
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return promToolError(httpResp, "Prometheus label values")
-		}
-		// Read the response body
-		responseBodyBytes, err := io.ReadAll(httpResp.Body)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read response body: %w", err)
-		}
-
-		// Return the environments as the content
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{
-				&mcp.TextContent{
-					Text: string(responseBodyBytes),
-				},
-			},
-		}, nil, nil
+func (f promInstantFetcher) fetchAll(ctx context.Context, queries []string) ([]apiPromInstantResp, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-}
-
-func NewPromqlLabelValuesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PromqlLabelValuesArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, req *mcp.CallToolRequest, args PromqlLabelValuesArgs) (*mcp.CallToolResult, any, error) {
-		query := firstNonEmpty(args.MatchQuery, args.Match)
-		if query == "" {
-			return nil, nil, fmt.Errorf("match_query is required")
-		}
-		label := args.Label
-		if label == "" {
-			return nil, nil, fmt.Errorf("label is required")
-		}
-		startTimeParam, endTimeParam, err := resolveTimeRange(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		queryCfg, err := resolveDatasourceCfg(cfg, args.Datasource)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		httpResp, err := utils.MakePromLabelValuesAPIQuery(ctx, client, label, query, startTimeParam, endTimeParam, queryCfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		if httpResp == nil {
-			return nil, nil, fmt.Errorf("received nil response from Prometheus")
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return promToolError(httpResp, "Prometheus label values")
-		}
-		// return the response body string as the content without parsing
-		responseBodyBytes, err := io.ReadAll(httpResp.Body)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read response body: %w", err)
-		}
-
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{
-				&mcp.TextContent{
-					Text: string(responseBodyBytes),
-				},
-			},
-		}, nil, nil
-	}
-}
-
-func NewPromqlLabelsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PromqlLabelsArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, req *mcp.CallToolRequest, args PromqlLabelsArgs) (*mcp.CallToolResult, any, error) {
-		query := firstNonEmpty(args.MatchQuery, args.Match)
-		if query == "" {
-			return nil, nil, fmt.Errorf("match_query is required")
-		}
-		startTimeParam, endTimeParam, err := resolveTimeRange(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		queryCfg, err := resolveDatasourceCfg(cfg, args.Datasource)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		httpResp, err := utils.MakePromLabelsAPIQuery(ctx, client, query, startTimeParam, endTimeParam, queryCfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		if httpResp == nil {
-			return nil, nil, fmt.Errorf("received nil response from Prometheus")
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return promToolError(httpResp, "Prometheus labels")
-		}
-		// return the response body string as the content without parsing
-		responseBodyBytes, err := io.ReadAll(httpResp.Body)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read response body: %w", err)
-		}
-
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{
-				&mcp.TextContent{
-					Text: string(responseBodyBytes),
-				},
-			},
-		}, nil, nil
-	}
-}
-
-// ListDatasourcesArgs has no required parameters.
-type ListDatasourcesArgs struct{}
-
-// NewListDatasourcesHandler returns a handler that serves the datasource list from
-// the in-memory cache populated at startup — no extra API call is made.
-// The response is serialized once at registration time since the list never changes.
-func NewListDatasourcesHandler(cfg models.Config) func(context.Context, *mcp.CallToolRequest, ListDatasourcesArgs) (*mcp.CallToolResult, any, error) {
-	type datasourceView struct {
-		Name      string `json:"name"`
-		IsDefault bool   `json:"is_default"`
-	}
-
-	views := make([]datasourceView, 0, len(cfg.Datasources))
-	for _, ds := range cfg.Datasources {
-		views = append(views, datasourceView{
-			Name:      ds.Name,
-			IsDefault: ds.IsDefault,
+	results := make([]apiPromInstantResp, len(queries))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(promInstantQueryLimit)
+	for i, query := range queries {
+		g.Go(func() error {
+			resp, err := f.fetch(gctx, query)
+			if err != nil {
+				return err
+			}
+			results[i] = resp
+			return nil
 		})
 	}
-	out, _ := json.Marshal(views) // slice of plain structs — cannot fail
-
-	return func(_ context.Context, _ *mcp.CallToolRequest, _ ListDatasourcesArgs) (*mcp.CallToolResult, any, error) {
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{
-				&mcp.TextContent{Text: string(out)},
-			},
-		}, nil, nil
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
+	return results, nil
 }

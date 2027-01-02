@@ -32,7 +32,7 @@ func TestGetDashboardSnapshotHandler_GETsByID(t *testing.T) {
 		t.Fatal(err)
 	}
 	refURL, ok := result.Meta["reference_url"].(string)
-	if !ok || refURL != "/v2/organizations/test-org/dashboards/snapshots/snap-1" {
+	if !ok || refURL != "https://app.last9.io/v2/organizations/test-org/dashboards/snapshots/snap-1" {
 		t.Fatalf("reference_url %q", refURL)
 	}
 }

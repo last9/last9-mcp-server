@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"last9-mcp/internal/telemetry"
+	"last9-mcp/internal/utils"
 )
 
 // namedCapturePattern extracts (?P<name>…) groups from a regexp parse pattern.
@@ -14,6 +15,10 @@ var namedCapturePattern = regexp.MustCompile(`\(\?P<([^>]+)>`)
 
 // validNamedCaptureName is the Go regexp named-group alphabet (no `$`, hyphens, etc.).
 var validNamedCaptureName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+var positionalRegexpLabel = regexp.MustCompile(`^\$[1-9][0-9]*$`)
+
+var quotedJSONParseKey = regexp.MustCompile("^`[A-Za-z0-9_@][A-Za-z0-9_.@/-]*`$")
 
 // Validation error categories for fail-closed log pipeline checks.
 // Stable strings — safe for metrics labels; never include customer payloads.
@@ -48,16 +53,16 @@ func newLogValidationError(category, path, message string) error {
 	}
 }
 
-// traceOnlyLogFields are span/trace fields that have no meaning as top-level
-// log filters. Accepting them silently produces zero results; rejecting them
-// surfaces the model error before the API call.
-// TraceId, SpanId, ParentSpanId are intentionally excluded — they are valid
-// log fields used for log↔trace correlation queries.
+// traceOnlyLogFields are span fields the logs API cannot filter on (zero rows,
+// or HTTP 400 for SpanId; span IDs are attributes['span_id']). TraceId is not
+// one: it is the log↔trace correlation column.
 var traceOnlyLogFields = map[string]struct{}{
-	"SpanKind":   {},
-	"StatusCode": {},
-	"Duration":   {},
-	"SpanName":   {},
+	"SpanKind":     {},
+	"StatusCode":   {},
+	"Duration":     {},
+	"SpanName":     {},
+	"SpanId":       {},
+	"ParentSpanId": {},
 }
 
 // validParserValues are the accepted values for the parse stage "parser" key.
@@ -411,8 +416,22 @@ func validateParseStage(stage map[string]interface{}, stagePath string) error {
 		)
 	}
 
-	if labels, ok := stage["labels"].(map[string]interface{}); ok {
+	labels, hasLabels := stage["labels"].(map[string]interface{})
+	if hasLabels && parser != "regexp" {
 		for labelKey := range labels {
+			if parser == "json" {
+				if quotedJSONParseKey.MatchString(labelKey) {
+					continue
+				}
+				if strings.HasPrefix(labelKey, "@") && quotedJSONParseKey.MatchString("`"+labelKey+"`") {
+					return newLogValidationError(LogValidationInvalidField, stagePath+".labels."+labelKey,
+						fmt.Sprintf("JSON parse source key %q at %s starts with @; enclose the source key in backticks as %q", labelKey, stagePath+".labels", "`"+labelKey+"`"))
+				}
+				if strings.ContainsAny(labelKey, "-/") && quotedJSONParseKey.MatchString("`"+labelKey+"`") {
+					return newLogValidationError(LogValidationInvalidField, stagePath+".labels."+labelKey,
+						fmt.Sprintf("JSON parse source key %q at %s contains special characters; enclose the source key in backticks as %q", labelKey, stagePath+".labels", "`"+labelKey+"`"))
+				}
+			}
 			if !safeBodyKeyPattern.MatchString(labelKey) {
 				return newLogValidationError(
 					LogValidationInvalidField,
@@ -435,11 +454,60 @@ func validateParseStage(stage map[string]interface{}, stagePath string) error {
 				fmt.Sprintf("regexp parse stage at %s missing required \"pattern\" with named captures like (?P<level>ERROR|WARN)", stagePath),
 			)
 		}
+		if err := utils.CheckPipelineRegex(pattern, stagePath+".pattern"); err != nil {
+			return newLogValidationError(LogValidationInvalidField, stagePath+".pattern", err.Error())
+		}
 		if err := validateRegexpNamedCaptures(pattern, stagePath+".pattern"); err != nil {
 			return err
 		}
+		if hasLabels {
+			return validateRegexpParseLabels(labels, pattern, stagePath+".labels")
+		}
 	}
 	return nil
+}
+
+// The regexp parser only accepts 1-based capture group numbers ("$1") as label
+// keys. Bare keys that merely repeat a named capture are allowed because the
+// sanitizer drops them.
+func validateRegexpParseLabels(labels map[string]interface{}, pattern, path string) error {
+	if isRedundantRegexpLabels(labels, pattern) {
+		return nil
+	}
+	keys := make([]string, 0, len(labels))
+	for key := range labels {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if !positionalRegexpLabel.MatchString(key) {
+			return newLogValidationError(
+				LogValidationInvalidField,
+				path+"."+key,
+				fmt.Sprintf(
+					"regexp parse labels key %q at %s must be a capture group number starting at $1 (e.g. \"$1\") — or omit labels: each (?P<name>…) capture is already available as attributes['name']; rename the capture group instead of aliasing it",
+					key, path,
+				),
+			)
+		}
+	}
+	return nil
+}
+
+func isRedundantRegexpLabels(labels map[string]interface{}, pattern string) bool {
+	if len(labels) == 0 {
+		return false
+	}
+	captures := map[string]struct{}{}
+	for _, m := range namedCapturePattern.FindAllStringSubmatch(pattern, -1) {
+		captures[m[1]] = struct{}{}
+	}
+	for key, alias := range labels {
+		if _, ok := captures[key]; !ok || alias != key {
+			return false
+		}
+	}
+	return true
 }
 
 func validateRegexpNamedCaptures(pattern, path string) error {
@@ -589,7 +657,7 @@ func walkFilterForTraceFields(node interface{}, path string) error {
 						path+"."+key,
 						fmt.Sprintf(
 							"log filter at %s references trace-only field %q — this field does not exist in logs and will match nothing; "+
-								"use SeverityText for severity, Body for message content, or call get_log_attributes to discover the correct log field",
+								"use SeverityText for severity, Body for message content, attributes['span_id'] for span IDs, or call get_log_attributes to discover the correct log field",
 							path+"."+key, fieldRef,
 						),
 					)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
@@ -15,8 +16,9 @@ import (
 )
 
 type GetDatabasesArgs struct {
-	Env             string  `json:"env,omitempty" jsonschema:"(Optional) Regular expression over deployment environment, e.g. prod|staging matches either. Default all environments. For one exact environment use get_database_queries or get_service_performance_details, which take a literal name."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back (default: 60, minimum: 1, maximum window: 7 days)"`
+	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Exact database system, default all"`
+	Env             string  `json:"env,omitempty" jsonschema:"Environment regex (default all). Use get_database_queries or get_service_performance_details for exact names."`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60, max 7 days)"`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339 format"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339 format"`
 }
@@ -38,6 +40,7 @@ type DatabaseSummary struct {
 	Activity       *databases.Activity `json:"activity,omitempty"`
 	ActivitySource string              `json:"activity_source,omitempty"`
 	ResolvedLabels map[string]string   `json:"resolved_labels,omitempty"`
+	URL            string              `json:"url,omitempty"`
 }
 
 func NewGetDatabasesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetDatabasesArgs) (*mcp.CallToolResult, any, error) {
@@ -52,12 +55,16 @@ func NewGetDatabasesHandler(client *http.Client, cfg models.Config) func(context
 			return nil, nil, err
 		}
 
-		meta := deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildDatabasesLink())
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
+		meta := deeplink.ToMeta(dlBuilder.BuildDatabasesLink())
+		if args.DBSystem != "" {
+			resp.Databases = slices.DeleteFunc(resp.Databases, func(row databases.DatabaseEntity) bool { return row.DBSystem != args.DBSystem })
+		}
 		if len(resp.Databases) == 0 && len(fieldErrs) == 0 {
 			return &mcp.CallToolResult{Meta: meta, Content: noDatabasesContent(args, in.TimeRange.From, in.TimeRange.To)}, nil, nil
 		}
 
-		payload, err := json.Marshal(buildPayload(resp.Databases, fieldErrs))
+		payload, err := json.Marshal(buildPayload(dlBuilder, resp.Databases, fieldErrs))
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
@@ -74,6 +81,7 @@ func discoverInputFor(args GetDatabasesArgs) (databases.DiscoverDatabasesInput, 
 		return databases.DiscoverDatabasesInput{}, err
 	}
 	in := databases.DiscoverDatabasesInput{
+		DBSystem:  args.DBSystem,
 		TimeRange: databases.TimeRange{From: startTime, To: endTime},
 	}
 	if args.Env != "" {
@@ -86,17 +94,17 @@ func noDatabasesContent(args GetDatabasesArgs, startUnix, endUnix int64) []mcp.C
 	return []mcp.Content{&mcp.TextContent{
 		Text: apmEmptyAdvice(
 			"databases",
-			apmGuidanceArgs{env: args.Env, startUnix: startUnix, endUnix: endUnix},
+			apmGuidanceArgs{dbSystem: args.DBSystem, env: args.Env, startUnix: startUnix, endUnix: endUnix},
 			"verify OpenTelemetry database client spans or infrastructure metrics are being sent",
 		),
 	}}
 }
 
 // Order comes from the API so this tool and the Databases dashboard cannot drift.
-func buildPayload(rows []databases.DatabaseEntity, fieldErrs []databases.FieldError) map[string]any {
+func buildPayload(dlBuilder *deeplink.Builder, rows []databases.DatabaseEntity, fieldErrs []databases.FieldError) map[string]any {
 	summaries := make([]DatabaseSummary, 0, len(rows))
 	for _, row := range rows {
-		summaries = append(summaries, toDatabaseSummary(row))
+		summaries = append(summaries, toDatabaseSummary(dlBuilder, row))
 	}
 	payload := map[string]any{
 		"count":     len(summaries),
@@ -116,7 +124,11 @@ func warningsFrom(fieldErrs []databases.FieldError) []string {
 	return warnings
 }
 
-func toDatabaseSummary(row databases.DatabaseEntity) DatabaseSummary {
+func toDatabaseSummary(dlBuilder *deeplink.Builder, row databases.DatabaseEntity) DatabaseSummary {
+	var link string
+	if row.ID != "" {
+		link = dlBuilder.BuildDatabaseLink(row.ID)
+	}
 	return DatabaseSummary{
 		DBSystem:       row.DBSystem,
 		Host:           row.Host,
@@ -132,5 +144,6 @@ func toDatabaseSummary(row databases.DatabaseEntity) DatabaseSummary {
 		Activity:       row.Activity,
 		ActivitySource: row.ActivitySource,
 		ResolvedLabels: row.ResolvedLabels,
+		URL:            link,
 	}
 }

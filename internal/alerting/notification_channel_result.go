@@ -30,6 +30,6 @@ func notificationChannelJSONResult(cfg models.Config, v any) (*mcp.CallToolResul
 	if err != nil {
 		return nil, nil, err
 	}
-	link := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildNotificationChannelsLink()
+	link := deeplink.NewBuilderForConfig(cfg).BuildNotificationChannelsLink()
 	return &mcp.CallToolResult{Meta: deeplink.ToMeta(link), Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil, nil
 }

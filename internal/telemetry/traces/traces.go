@@ -1,10 +1,12 @@
 package traces
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -18,18 +20,30 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// maxConcurrentGetTraces caps get_traces calls running at once across the
+// process: each can hold several 5000-trace chunk bodies, so a burst of calls
+// otherwise multiplies peak heap.
+const maxConcurrentGetTraces = 3
+
+var getTracesSlots = make(chan struct{}, maxConcurrentGetTraces)
+
 // GetTracesArgs represents the input arguments for the traces query tool
 type GetTracesArgs struct {
 	TracejsonQuery  []map[string]interface{} `json:"tracejson_query,omitempty" jsonschema:"(Required) JSON pipeline query for traces"`
-	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
-	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from current time (default: 60, minimum: 1)"`
+	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
+	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
 	Limit           int                      `json:"limit,omitempty" jsonschema:"Maximum number of traces to return (optional, default: 5000)"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
 }
 
 // NewGetTracesHandler creates a handler for getting traces using tracejson_query parameter
 func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTracesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetTracesArgs) (*mcp.CallToolResult, any, error) {
+		requestCfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		// Check if tracejson_query is provided
 		if len(args.TracejsonQuery) == 0 {
 			return nil, nil, fmt.Errorf("tracejson_query parameter is required. tracejson_query is a JSON array of stages (filter/parse/aggregate/window_aggregate) — see last9://reference/tracejson")
@@ -39,9 +53,37 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		if err := SanitizeTraceJSONQuery(args.TracejsonQuery); err != nil {
 			return nil, nil, err
 		}
+		if err := utils.NormalizeWindowAggregateDays(args.TracejsonQuery); err != nil {
+			return nil, nil, err
+		}
+		if args.LookbackMinutes < 0 {
+			return nil, nil, fmt.Errorf("lookback_minutes must be at least 1")
+		}
+		if pipelineHasTraceIDFilter(args.TracejsonQuery) && args.StartTimeISO == "" && args.LookbackMinutes == 0 {
+			return nil, nil, fmt.Errorf("TraceId filters require an explicit window: set lookback_minutes or start_time_iso")
+		}
+		boundFinalSelectLimit(args.TracejsonQuery, effectiveGetTracesLimit(requestCfg, args.Limit))
+		if _, _, err := parseTimeRangeFromArgs(args); err != nil {
+			return nil, nil, fmt.Errorf("failed to parse time range: %v", err)
+		}
+
+		select {
+		case getTracesSlots <- struct{}{}:
+			defer func() { <-getTracesSlots }()
+		case <-ctx.Done():
+			return nil, nil, fmt.Errorf(
+				"get_traces is busy: %d concurrent get_traces calls were already running on this server and none finished before this call's deadline. Retry shortly; a narrower time window or lower limit makes calls finish sooner: %w",
+				maxConcurrentGetTraces, ctx.Err(),
+			)
+		}
 
 		// Handle tracejson_query directly
-		result, err := handleTraceJSONQuery(ctx, client, cfg, args.TracejsonQuery, args)
+		result, err := handleTraceJSONQuery(ctx, client, traceJSONQueryInput{
+			req:   req,
+			cfg:   requestCfg,
+			query: args.TracejsonQuery,
+			args:  args,
+		})
 		if err != nil {
 			if isTraceUpstreamError(err) {
 				return traceToolErrorResult(err), nil, nil
@@ -52,27 +94,81 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 	}
 }
 
-func handleTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, args GetTracesArgs) (*mcp.CallToolResult, error) {
+func pipelineHasTraceIDFilter(stages []map[string]interface{}) bool {
+	for _, stage := range stages {
+		if stage["type"] == "filter" && conditionReferencesTraceID(stage["query"]) {
+			return true
+		}
+	}
+	return false
+}
+
+func conditionReferencesTraceID(value any) bool {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		for _, child := range typed {
+			if conditionReferencesTraceID(child) {
+				return true
+			}
+		}
+	case []interface{}:
+		if len(typed) > 0 && typed[0] == "TraceId" {
+			return true
+		}
+		for _, child := range typed {
+			if conditionReferencesTraceID(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type traceJSONQueryInput struct {
+	req   *mcp.CallToolRequest
+	cfg   models.Config
+	query any
+	args  GetTracesArgs
+}
+
+func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJSONQueryInput) (*mcp.CallToolResult, error) {
+	args := input.args
 	// Determine time range from parameters
 	startTime, endTime, err := parseTimeRangeFromArgs(args)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
 	}
 
-	result, err := fetchTraceJSONQuery(ctx, client, cfg, tracejsonQuery, startTime, endTime, args)
+	result, err := fetchTraceJSONQuery(ctx, client, input.cfg, input.query, startTime, endTime, args)
 	if err != nil {
 		return nil, err
+	}
+	effectiveLimit := effectiveGetTracesLimit(input.cfg, args.Limit)
+	maxLimit := configuredMaxGetTracesEntries(input.cfg)
+	if selectLimit, ok := finalSelectLimit(args.TracejsonQuery); ok {
+		effectiveLimit = min(effectiveLimit, selectLimit)
+		maxLimit = min(maxLimit, maxSelectLimit)
+	}
+	if utils.PipelineHasSelectStage(args.TracejsonQuery) {
+		if err := capTraceResultItems(result, effectiveLimit); err != nil {
+			return nil, err
+		}
 	}
 	addTraceJSONGuidance(result, args, traceGuidanceContext{
 		startMs:        startTime,
 		endMs:          endTime,
-		effectiveLimit: effectiveGetTracesLimit(cfg, args.Limit),
-		maxLimit:       configuredMaxGetTracesEntries(cfg),
+		effectiveLimit: effectiveLimit,
+		maxLimit:       maxLimit,
 	})
+	addDefaultTraceWindowMetadata(result, args)
+	projectTraceTimes(input.req, result)
 
-	// Build deep link URL
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-	dashboardURL := dlBuilder.BuildTracesLink(startTime, endTime, tracejsonQuery, "", "")
+	linker := traceResultLinker{builder: deeplink.NewBuilderForConfig(input.cfg), startMs: startTime, endMs: endTime}
+	traceLinks, singleTraceID := linker.resultLinks(input.query, result)
+	if len(traceLinks) > 0 {
+		result["trace_links"] = traceLinks
+	}
+	dashboardURL := linker.builder.BuildTracesLink(startTime, endTime, input.query, singleTraceID, "")
 
 	// Return the result in MCP format with deep link
 	return &mcp.CallToolResult{
@@ -85,11 +181,262 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.C
 	}, nil
 }
 
+const maxTraceLinksPerResponse = 10
+
+type traceResultLinker struct {
+	builder        *deeplink.Builder
+	startMs, endMs int64
+}
+
+func (l traceResultLinker) resultLinks(query any, result map[string]interface{}) (map[string]string, string) {
+	ids := extractUniqueTraceIDs(result, maxTraceLinksPerResponse)
+	links := make(map[string]string, len(ids))
+	for _, id := range ids {
+		links[id] = l.builder.BuildTracesLink(l.startMs, l.endMs, nil, id, "")
+	}
+	// Only a filter that pins one TraceId opens in trace mode: a broad filter
+	// that matched one trace in this window should still link to the query.
+	singleID := ""
+	if pipeline, ok := query.([]map[string]interface{}); ok && len(pipeline) == 1 && pipeline[0]["type"] == "filter" {
+		if condition, ok := pipeline[0]["query"].(map[string]interface{}); ok {
+			singleID, _ = pinnedTraceID(condition)
+		}
+	}
+	return links, singleID
+}
+
+// pinnedTraceID returns the TraceId a condition restricts results to. Unlike
+// findExactTraceIDInCondition, which is a fetch fast path, it rejects an $or
+// unless every branch pins the same TraceId.
+func pinnedTraceID(condition map[string]interface{}) (string, bool) {
+	if traceID, ok := exactTraceIDEquality(condition["$eq"]); ok {
+		return traceID, true
+	}
+	if conditions, ok := condition["$and"].([]interface{}); ok {
+		for _, raw := range conditions {
+			if nested, ok := raw.(map[string]interface{}); ok {
+				if traceID, ok := pinnedTraceID(nested); ok {
+					return traceID, true
+				}
+			}
+		}
+	}
+	conditions, ok := condition["$or"].([]interface{})
+	if !ok || len(conditions) == 0 {
+		return "", false
+	}
+	pinned := ""
+	for _, raw := range conditions {
+		nested, ok := raw.(map[string]interface{})
+		if !ok {
+			return "", false
+		}
+		traceID, ok := pinnedTraceID(nested)
+		if !ok || (pinned != "" && traceID != pinned) {
+			return "", false
+		}
+		pinned = traceID
+	}
+	return pinned, true
+}
+
+var (
+	traceIDKeyBytes      = []byte("TraceId")
+	traceIDSnakeKeyBytes = []byte("trace_id")
+	jsonUnicodeEscape    = []byte(`\u`)
+)
+
+func extractUniqueTraceIDs(result map[string]interface{}, limit int) []string {
+	data, ok := result["data"].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	var (
+		seen map[string]struct{}
+		ids  []string
+	)
+	addIDBytes := func(raw []byte) {
+		raw = bytes.TrimSpace(raw)
+		if len(raw) == 0 {
+			return
+		}
+		if seen != nil {
+			if _, exists := seen[string(raw)]; exists {
+				return
+			}
+		} else {
+			seen = make(map[string]struct{}, min(limit, 16))
+		}
+		id := string(raw)
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	addID := func(raw any) {
+		id, _ := raw.(string)
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if seen == nil {
+			seen = make(map[string]struct{}, min(limit, 16))
+		} else if _, exists := seen[id]; exists {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	inspectItem := func(row map[string]any) {
+		if v, ok := row["TraceId"]; ok {
+			addID(v)
+		} else if v, ok := row["trace_id"]; ok {
+			addID(v)
+		}
+	}
+	switch items := data["result"].(type) {
+	case []json.RawMessage:
+		for _, raw := range items {
+			if len(ids) >= limit {
+				break
+			}
+			if id, ok := extractTraceIDBytesFromRaw(raw); ok {
+				addIDBytes(id)
+			}
+		}
+	case []any:
+		for _, item := range items {
+			if len(ids) >= limit {
+				break
+			}
+			switch row := item.(type) {
+			case map[string]any:
+				inspectItem(row)
+			case json.RawMessage:
+				if id, ok := extractTraceIDBytesFromRaw(row); ok {
+					addIDBytes(id)
+				}
+			}
+		}
+	}
+	return ids
+}
+
+func extractTraceIDBytesFromRaw(raw json.RawMessage) ([]byte, bool) {
+	if !bytes.Contains(raw, traceIDKeyBytes) &&
+		!bytes.Contains(raw, traceIDSnakeKeyBytes) &&
+		!bytes.Contains(raw, jsonUnicodeEscape) {
+		return nil, false
+	}
+	i := skipJSONWS(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
+		return nil, false
+	}
+	i = skipJSONWS(raw, i+1)
+	if i >= len(raw) || raw[i] == '}' {
+		return nil, false
+	}
+	var (
+		hasPrimary  bool
+		primaryVal  []byte
+		primaryEsc  bool
+		hasFallback bool
+		fallbackVal []byte
+		fallbackEsc bool
+	)
+	for {
+		keyEnd, keyEsc, ok := scanJSONString(raw, i)
+		if !ok {
+			return nil, false
+		}
+		if keyEsc {
+			return extractTraceIDViaMap(raw)
+		}
+		key := raw[i+1 : keyEnd-1]
+		i = skipJSONWS(raw, keyEnd)
+		if i >= len(raw) || raw[i] != ':' {
+			return nil, false
+		}
+		valStart := skipJSONWS(raw, i+1)
+		if valStart >= len(raw) {
+			return nil, false
+		}
+		var (
+			valEnd int
+			valEsc bool
+		)
+		if raw[valStart] == '"' {
+			valEnd, valEsc, ok = scanJSONString(raw, valStart)
+		} else {
+			valEnd, ok = scanJSONValue(raw, valStart, 1)
+		}
+		if !ok {
+			return nil, false
+		}
+		if bytes.Equal(key, traceIDKeyBytes) {
+			hasPrimary, primaryVal, primaryEsc = true, raw[valStart:valEnd], valEsc
+		} else if bytes.Equal(key, traceIDSnakeKeyBytes) {
+			hasFallback, fallbackVal, fallbackEsc = true, raw[valStart:valEnd], valEsc
+		}
+		i = skipJSONWS(raw, valEnd)
+		if i >= len(raw) {
+			return nil, false
+		}
+		if raw[i] == '}' {
+			break
+		}
+		if raw[i] != ',' {
+			return nil, false
+		}
+		i = skipJSONWS(raw, i+1)
+	}
+	var val []byte
+	var valEsc bool
+	if hasPrimary {
+		val, valEsc = primaryVal, primaryEsc
+	} else if hasFallback {
+		val, valEsc = fallbackVal, fallbackEsc
+	} else {
+		return nil, false
+	}
+	if len(val) < 2 || val[0] != '"' {
+		return nil, false
+	}
+	if !valEsc {
+		return val[1 : len(val)-1], true
+	}
+	var id string
+	if json.Unmarshal(val, &id) != nil {
+		return nil, false
+	}
+	return []byte(id), true
+}
+
+func extractTraceIDViaMap(raw json.RawMessage) ([]byte, bool) {
+	var row map[string]any
+	if json.Unmarshal(raw, &row) != nil {
+		return nil, false
+	}
+	if v, ok := row["TraceId"]; ok {
+		id, ok := v.(string)
+		return []byte(id), ok
+	}
+	if v, ok := row["trace_id"]; ok {
+		id, ok := v.(string)
+		return []byte(id), ok
+	}
+	return nil, false
+}
+
+func addDefaultTraceWindowMetadata(result map[string]interface{}, args GetTracesArgs) {
+	if args.StartTimeISO == "" && args.LookbackMinutes == 0 {
+		result["window_source"] = "default"
+		result["window_minutes"] = utils.DefaultLookbackMinutes
+	}
+}
+
 // fetchTraceJSONQuery executes the trace query by resolving an
 // AdaptiveLoadingConfig (parallelism + chunk size) for the requested window,
-// splitting via utils.GetAdaptiveChunks, and fanning the chunks out through
-// utils.RunChunksParallel. Results are walked in newest-first index order
-// and truncated to the effective limit. An exact trace_id lookup short-
+// splitting via utils.GetAdaptiveChunks, and fetching the chunks newest-first
+// until the effective limit is filled. An exact trace_id lookup short-
 // circuits chunking entirely (see extractExactTraceIDLookup).
 func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, startMs, endMs int64, args GetTracesArgs) (map[string]interface{}, error) {
 	chunkingDebug := chunkingDebugEnabled()
@@ -108,14 +455,12 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 		return executeTraceJSONQuery(ctx, client, cfg, tracejsonQuery, startMs, endMs, effectiveLimit)
 	}
 
-	// Aggregate pipelines (group-by, avg/median/quantile/stddev, etc.) must
-	// never be chunked: concatenating per-chunk aggregate results produces
-	// duplicate group-by keys and mathematically wrong aggregates. Run the
-	// full window as a single request instead.
-	if utils.PipelineHasAggregateStage(args.TracejsonQuery) {
+	// Chunking changes aggregate results and turns select's global top-N into
+	// per-chunk top-N, so both pipeline shapes must run over the full window.
+	if utils.PipelineHasAggregateStage(args.TracejsonQuery) || utils.PipelineHasSelectStage(args.TracejsonQuery) {
 		if chunkingDebug {
 			log.Printf(
-				"[chunking] get_traces aggregate stage detected, using single request start_ms=%d end_ms=%d effective_limit=%d",
+				"[chunking] get_traces aggregate or select stage detected, using single request start_ms=%d end_ms=%d effective_limit=%d",
 				startMs,
 				endMs,
 				effectiveLimit,
@@ -163,24 +508,9 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 		}
 	}
 
-	// Known over-fetch: each chunk asks the upstream for effectiveLimit
-	// traces, not a decrementing remaining budget. With parallel execution
-	// we can't know "remaining" until every chunk is back, so the pre-PR
-	// serial trick of passing remaining doesn't translate. The merge loop
-	// below truncates to effectiveLimit post-merge. Trade-off: backend may
-	// scan extra rows in later chunks already covered by earlier ones, in
-	// exchange for honest coverage of the full time range and consistent
-	// wall-clock regardless of where the data sits in the window.
-	results := utils.RunChunksParallel(ctx, chunks, adaptiveCfg.MaxParallelChunks,
-		func(ctx context.Context, _ int, chunk utils.TimeChunk) (map[string]interface{}, error) {
-			chunkCtx, cancel := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
-			defer cancel()
-			return executeTraceJSONQuery(chunkCtx, client, cfg, tracejsonQuery, chunk.StartMs, chunk.EndMs, effectiveLimit)
-		})
-
 	var (
 		baseResponse map[string]interface{}
-		mergedItems  = make([]interface{}, 0)
+		mergedItems  = make([]json.RawMessage, 0)
 		remaining    = effectiveLimit
 		// partialErr carries chunk context (e.g. "chunk 3/6 failed: ...") and
 		// is used both for the all-chunks-failed hard error and for the
@@ -189,7 +519,54 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 		partialErr error
 	)
 
-	for _, r := range results {
+	// Chunks are merged newest-first as they arrive, with at most
+	// MaxParallelChunks fetched or held at once. Each chunk asks only for the
+	// budget still unfilled when it starts, and none starts once it is filled.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	clientErr := make(chan utils.ChunkResult[map[string]interface{}], 1)
+	inFlight := make([]chan utils.ChunkResult[map[string]interface{}], 0, adaptiveCfg.MaxParallelChunks)
+	next := 0
+	startNextChunk := func() {
+		idx, chunk, limit := next, chunks[next], remaining
+		done := make(chan utils.ChunkResult[map[string]interface{}], 1)
+		go func() {
+			chunkCtx, cancelChunk := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
+			defer cancelChunk()
+			value, err := executeTraceJSONQuery(chunkCtx, client, cfg, tracejsonQuery, chunk.StartMs, chunk.EndMs, limit)
+			result := utils.ChunkResult[map[string]interface{}]{Index: idx, Chunk: chunk, Value: value, Err: err}
+			// Every chunk sends the same query, so a 400/422 answers them all. Cancel
+			// here: waiting for the in-order merge would refill a slot per success.
+			if isTraceClientRequestError(err) {
+				select {
+				case clientErr <- result:
+					cancel()
+				default:
+				}
+			}
+			done <- result
+		}()
+		inFlight = append(inFlight, done)
+		next++
+	}
+
+	for remaining > 0 {
+		for next < len(chunks) && len(inFlight) < adaptiveCfg.MaxParallelChunks && ctx.Err() == nil {
+			startNextChunk()
+		}
+		if len(inFlight) == 0 {
+			break
+		}
+		r := <-inFlight[0]
+		inFlight = inFlight[1:]
+
+		if r.Err != nil {
+			// Report the client error, not the cancellation it caused here.
+			select {
+			case r = <-clientErr:
+			default:
+			}
+		}
 		chunkNum := r.Index + 1
 
 		if r.Err != nil {
@@ -203,6 +580,9 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 			)
 			if partialErr == nil {
 				partialErr = fmt.Errorf("chunk %d/%d failed: %w", chunkNum, len(chunks), r.Err)
+			}
+			if isTraceClientRequestError(r.Err) {
+				break
 			}
 			continue
 		}
@@ -225,28 +605,17 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 			baseResponse = r.Value
 		}
 
-		// Track whether this chunk's results were fully truncated away so the
-		// debug log records every successful chunk, not just the ones that
-		// fit inside the limit.
-		truncatedAtLimit := remaining <= 0
-		var kept int
-		if !truncatedAtLimit && len(items) > 0 {
-			if len(items) > remaining {
-				items = items[:remaining]
-			}
-			kept = len(items)
-			remaining -= kept
-			mergedItems = append(mergedItems, items...)
-		}
+		kept := min(len(items), remaining)
+		mergedItems = append(mergedItems, items[:kept]...)
+		remaining -= kept
 
 		if chunkingDebug {
 			log.Printf(
-				"[chunking] get_traces chunk result chunk=%d/%d kept_traces=%d remaining_limit=%d truncated_at_limit=%t",
+				"[chunking] get_traces chunk result chunk=%d/%d kept_traces=%d remaining_limit=%d",
 				chunkNum,
 				len(chunks),
 				kept,
 				remaining,
-				truncatedAtLimit,
 			)
 		}
 	}
@@ -279,7 +648,7 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 
 // executeTraceJSONQuery performs a single API call for a given time window.
 func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, startMs, endMs int64, limit int) (map[string]interface{}, error) {
-	resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, tracejsonQuery, startMs, endMs, limit)
+	resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, escapeTraceRegexpBackslashes(tracejsonQuery), startMs, endMs, limit)
 	if err != nil {
 		var transportErr *utils.HTTPTransportError
 		if errors.As(err, &transportErr) {
@@ -290,33 +659,272 @@ func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, newTracePipelineHTTPError(resp)
+		return nil, newTracePipelineHTTPErrorForRegion(resp, cfg.Region)
 	}
 
-	var result map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	result, err := decodeTraceQueryResponse(resp.Body)
+	if err != nil {
 		return nil, newTraceInvalidResponseError(err)
 	}
 	return result, nil
 }
 
+func escapeTraceRegexpBackslashes(value any) any {
+	switch typed := value.(type) {
+	case []map[string]interface{}:
+		items := make([]map[string]interface{}, len(typed))
+		for i, item := range typed {
+			items[i] = escapeTraceRegexpBackslashes(item).(map[string]interface{})
+		}
+		return items
+	case []interface{}:
+		items := make([]interface{}, len(typed))
+		for i, item := range typed {
+			items[i] = escapeTraceRegexpBackslashes(item)
+		}
+		return items
+	case map[string]interface{}:
+		item := make(map[string]interface{}, len(typed))
+		for key, child := range typed {
+			item[key] = escapeTraceRegexpBackslashes(child)
+		}
+		if parser, _ := typed["parser"].(string); parser == "regexp" {
+			if pattern, ok := typed["pattern"].(string); ok {
+				item["pattern"] = escapeTraceRegexpPattern(pattern)
+			}
+		}
+		for _, operator := range []string{"$regex", "$notregex", "$iregex", "$inotregex"} {
+			args, ok := item[operator].([]interface{})
+			if !ok || len(args) != 2 {
+				continue
+			}
+			if pattern, ok := args[1].(string); ok {
+				args[1] = escapeTraceRegexpPattern(pattern)
+			}
+		}
+		return item
+	default:
+		return value
+	}
+}
+
+func escapeTraceRegexpPattern(pattern string) string {
+	var escaped strings.Builder
+	escaped.Grow(len(pattern) * 2)
+	for i := 0; i < len(pattern); i++ {
+		if pattern[i] != '\\' {
+			escaped.WriteByte(pattern[i])
+			continue
+		}
+		if i+1 < len(pattern) && pattern[i+1] == '\\' {
+			escaped.WriteString(`\\\\`)
+			i++
+			continue
+		}
+		if i+3 < len(pattern) && pattern[i+1] == 'x' && isHexByte(pattern[i+2]) && isHexByte(pattern[i+3]) {
+			escaped.WriteString(`\\x{`)
+			escaped.WriteString(pattern[i+2 : i+4])
+			escaped.WriteByte('}')
+			i += 3
+			continue
+		}
+		escaped.WriteString(`\\`)
+	}
+	return escaped.String()
+}
+
+func isHexByte(value byte) bool {
+	return value >= '0' && value <= '9' || value >= 'a' && value <= 'f' || value >= 'A' && value <= 'F'
+}
+
+// decodeTraceQueryResponse slices fields and data.result items out of one
+// buffer: copying through intermediate RawMessage maps multiplies peak heap
+// and rounds integers past 2^53 if decoded into generic maps.
+func decodeTraceQueryResponse(body io.Reader) (map[string]interface{}, error) {
+	buf, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	if cap(buf)-len(buf) > len(buf)/4 {
+		trimmed := make([]byte, len(buf))
+		copy(trimmed, buf)
+		buf = trimmed
+	}
+	i := skipJSONWS(buf, 0)
+	if i >= len(buf) {
+		return nil, io.EOF
+	}
+	if buf[i] != '{' {
+		return nil, fmt.Errorf("traces API response is not a JSON object")
+	}
+	result := make(map[string]interface{})
+	i = skipJSONWS(buf, i+1)
+	if i >= len(buf) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if buf[i] == '}' {
+		return result, nil
+	}
+	for {
+		keyEnd, keyEsc, ok := scanJSONString(buf, i)
+		if !ok {
+			return nil, fmt.Errorf("invalid traces API JSON key")
+		}
+		key, ok := decodeJSONStringToken(buf[i:keyEnd], keyEsc)
+		if !ok {
+			return nil, fmt.Errorf("invalid traces API JSON key")
+		}
+		i = skipJSONWS(buf, keyEnd)
+		if i >= len(buf) || buf[i] != ':' {
+			return nil, fmt.Errorf("invalid traces API JSON object")
+		}
+		valStart := skipJSONWS(buf, i+1)
+		if valStart >= len(buf) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		var valEnd int
+		if key == "data" && buf[valStart] == '{' {
+			var data map[string]interface{}
+			data, valEnd, ok = decodeTraceDataObject(buf, valStart)
+			if !ok {
+				return nil, fmt.Errorf("invalid traces API data object")
+			}
+			result[key] = data
+		} else {
+			valEnd, ok = scanJSONValue(buf, valStart, 1)
+			if !ok {
+				return nil, fmt.Errorf("invalid traces API JSON value")
+			}
+			result[key] = json.RawMessage(buf[valStart:valEnd:valEnd])
+		}
+		i = skipJSONWS(buf, valEnd)
+		if i >= len(buf) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		if buf[i] == '}' {
+			return result, nil
+		}
+		if buf[i] != ',' {
+			return nil, fmt.Errorf("invalid traces API JSON object")
+		}
+		i = skipJSONWS(buf, i+1)
+	}
+}
+
+func decodeTraceDataObject(buf []byte, start int) (map[string]interface{}, int, bool) {
+	data := make(map[string]interface{})
+	i := skipJSONWS(buf, start+1)
+	if i >= len(buf) {
+		return nil, 0, false
+	}
+	if buf[i] == '}' {
+		return data, i + 1, true
+	}
+	for {
+		keyEnd, keyEsc, ok := scanJSONString(buf, i)
+		if !ok {
+			return nil, 0, false
+		}
+		key, ok := decodeJSONStringToken(buf[i:keyEnd], keyEsc)
+		if !ok {
+			return nil, 0, false
+		}
+		i = skipJSONWS(buf, keyEnd)
+		if i >= len(buf) || buf[i] != ':' {
+			return nil, 0, false
+		}
+		valStart := skipJSONWS(buf, i+1)
+		if valStart >= len(buf) {
+			return nil, 0, false
+		}
+		var valEnd int
+		if key == "result" && buf[valStart] == '[' {
+			var items []json.RawMessage
+			items, valEnd, ok = decodeTraceResultArray(buf, valStart)
+			if !ok {
+				return nil, 0, false
+			}
+			data[key] = items
+		} else if key == "result" && bytes.HasPrefix(buf[valStart:], []byte("null")) {
+			valEnd = valStart + 4
+			data[key] = ([]json.RawMessage)(nil)
+		} else {
+			valEnd, ok = scanJSONValue(buf, valStart, 2)
+			if !ok {
+				return nil, 0, false
+			}
+			data[key] = json.RawMessage(buf[valStart:valEnd:valEnd])
+		}
+		i = skipJSONWS(buf, valEnd)
+		if i >= len(buf) {
+			return nil, 0, false
+		}
+		if buf[i] == '}' {
+			return data, i + 1, true
+		}
+		if buf[i] != ',' {
+			return nil, 0, false
+		}
+		i = skipJSONWS(buf, i+1)
+	}
+}
+
+func decodeTraceResultArray(buf []byte, start int) ([]json.RawMessage, int, bool) {
+	items := make([]json.RawMessage, 0)
+	i := skipJSONWS(buf, start+1)
+	if i >= len(buf) {
+		return nil, 0, false
+	}
+	if buf[i] == ']' {
+		return items, i + 1, true
+	}
+	for {
+		valEnd, ok := scanJSONValue(buf, i, 3)
+		if !ok {
+			return nil, 0, false
+		}
+		items = append(items, json.RawMessage(buf[i:valEnd:valEnd]))
+		i = skipJSONWS(buf, valEnd)
+		if i >= len(buf) {
+			return nil, 0, false
+		}
+		if buf[i] == ']' {
+			return items, i + 1, true
+		}
+		if buf[i] != ',' {
+			return nil, 0, false
+		}
+		i = skipJSONWS(buf, i+1)
+	}
+}
+
 // extractTraceResultItems pulls the result array from a traces API response.
-func extractTraceResultItems(result map[string]interface{}) ([]interface{}, error) {
+func extractTraceResultItems(result map[string]interface{}) ([]json.RawMessage, error) {
 	data, ok := result["data"].(map[string]interface{})
 	if !ok {
 		return nil, fmt.Errorf("traces API response missing data object")
 	}
 
-	rawItems, exists := data["result"]
-	if !exists || rawItems == nil {
-		return []interface{}{}, nil
-	}
-
-	items, ok := rawItems.([]interface{})
-	if !ok {
+	switch items := data["result"].(type) {
+	case nil:
+		return []json.RawMessage{}, nil
+	case []json.RawMessage:
+		return items, nil
+	default:
 		return nil, fmt.Errorf("traces API response result is not an array")
 	}
-	return items, nil
+}
+
+func capTraceResultItems(result map[string]interface{}, limit int) error {
+	items, err := extractTraceResultItems(result)
+	if err != nil {
+		return err
+	}
+	if len(items) <= limit {
+		return nil
+	}
+	result["data"].(map[string]interface{})["result"] = items[:limit]
+	return nil
 }
 
 // effectiveGetTracesLimit returns the capped limit to use across all chunks.
@@ -342,7 +950,7 @@ func configuredMaxGetTracesEntries(cfg models.Config) int {
 func emptyTracesResponse() map[string]interface{} {
 	return map[string]interface{}{
 		"data": map[string]interface{}{
-			"result": []interface{}{},
+			"result": []json.RawMessage{},
 		},
 	}
 }
@@ -369,7 +977,7 @@ func parseTimeRangeFromArgs(args GetTracesArgs) (int64, int64, error) {
 
 // formatJSON formats JSON for display
 func formatJSON(data interface{}) string {
-	bytes, err := json.MarshalIndent(data, "", "  ")
+	bytes, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Sprintf("%v", data)
 	}

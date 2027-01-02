@@ -1,5 +1,7 @@
 # Last9 MCP Server
 
+[![Estimated Claude tokens for the default MCP tool catalog](.github/tare/budget.svg)](#tool-token-budget)
+
 ![last9 mcp demo](mcp-demo.gif)
 
 Your AI agent doesn't know what's broken in production. This fixes that.
@@ -15,12 +17,12 @@ Your AI agent doesn't know what's broken in production. This fixes that.
 
 No binary to install. No tokens to manage. One URL, OAuth in your browser, done.
 
-Find your org slug in your Last9 URL: `app.last9.io/<org_slug>/...`
+Use `https://app.last9.io/api/mcp` in your MCP client.
 
 ### Claude Code
 
 ```bash
-claude mcp add --transport http last9 https://app.last9.io/api/v4/organizations/<org_slug>/mcp
+claude mcp add --transport http last9 https://app.last9.io/api/mcp
 ```
 
 Type `/mcp`, select last9, authenticate. That's it.
@@ -34,7 +36,7 @@ Type `/mcp`, select last9, authenticate. That's it.
   "mcpServers": {
     "last9": {
       "type": "http",
-      "url": "https://app.last9.io/api/v4/organizations/<org_slug>/mcp"
+      "url": "https://app.last9.io/api/mcp"
     }
   }
 }
@@ -54,7 +56,7 @@ Or directly in `settings.json`:
     "servers": {
       "last9": {
         "type": "http",
-        "url": "https://app.last9.io/api/v4/organizations/<org_slug>/mcp"
+        "url": "https://app.last9.io/api/mcp"
       }
     }
   }
@@ -69,7 +71,7 @@ Or directly in `settings.json`:
 {
   "mcpServers": {
     "last9": {
-      "serverUrl": "https://app.last9.io/api/v4/organizations/<org_slug>/mcp"
+      "serverUrl": "https://app.last9.io/api/mcp"
     }
   }
 }
@@ -80,6 +82,47 @@ Or directly in `settings.json`:
 **Settings > Connectors > Add custom connector.** Name it `last9`, paste the URL, authenticate.
 
 > Requires admin access to your Claude organization.
+
+---
+
+## Agent Skills
+
+Install all public Last9 Agent Skills from this single canonical repository:
+
+```bash
+npx skills add last9/last9-mcp-server
+```
+
+Install a single skill or target a specific agent:
+
+```bash
+npx skills add last9/last9-mcp-server --skill telemetry-optimization
+npx skills add last9/last9-mcp-server -a claude-code
+```
+
+| Pack | Skills |
+| --- | --- |
+| **Query & Reference** | `last9-query-languages`, `scoped-log-attribute-discovery`, `last9-cloudwatch`, `last9-logs`, `last9-traces`, `last9-api` |
+| **Investigation & Optimization** | `on-call-runbook`, `investigate-latency-spike`, `diagnose-error-rate`, `exception-root-cause-investigation`, `analyze-slow-queries`, `frontend-performance-investigation`, `telemetry-optimization` |
+| **Dashboards & Alerts** | `last9-dashboards`, `author-alert` |
+| **Instrumentation & Docs** | `otel-instrumentation-audit`, `rum-setup`, `go-agent-install`, `last9-emit-telemetry`, `coding-agent-otel`, `last9-docs` |
+
+Clients supporting the MCP skills extension discover Last9's bundled skills automatically. Claude Code v2.1.334 or later supports the extension; Team and Enterprise administrators must first enable MCP skills in managed settings. Once enabled, connect the server and use commands such as `/last9:investigate-latency-spike`; no separate skill installation is needed. Skills follow the server's selected toolsets, and write-oriented skills are hidden in read-only mode. Standalone skills (`go-agent-install`, `last9-api`, `coding-agent-otel`, `last9-docs`) work even without an MCP server connected and are served under every toolset and read-only mode.
+
+### Plugins
+
+The generated bundles in [`plugins/`](plugins/) combine the Last9 Agent Skills with the hosted MCP connection. The Cursor bundle connects to `https://app.last9.io/api/mcp` with the `investigate` toolset and signs in with OAuth. The Claude Code, Codex, and Amp bundles use your organization's URL: set `LAST9_ORG_SLUG` to the slug in your Last9 URL before installing; if a client does not expand environment variables in MCP URLs, replace `${LAST9_ORG_SLUG}` in its generated `.mcp.json`.
+
+- Claude Code: `claude --plugin-dir ./plugins/claude`
+- Cursor: import the repository as a marketplace, then install the `last9` plugin from **Customize**.
+- Codex: copy `plugins/codex/.agents` into the repository, or install the published skills with `npx skills add last9/last9-mcp-server`.
+- Amp: import `plugins/amp/last9`; its MCP server loads lazily with only the tools referenced by the bundled skills.
+- Client-agnostic rendered skills: [`plugins/skills/`](plugins/skills/) contains every skill with Go template directives pre-rendered and no Go source files, for downstream consumers that fetch skills from this repository.
+- OpenAI: `plugins/openai` is the plugin submission bundle in the portable Agent Plugins layout (root `plugin.json`, `mcp.json` and `skills/`, no hooks). Its `mcp.json` uses the universal OAuth endpoint with the `investigate` toolset, so it needs no `LAST9_ORG_SLUG`, and `skills/` holds only the skills that toolset serves.
+
+The Codex bundle includes an opt-in `PreToolUse` guard for Codex CLI 0.173.0 and newer. After installing the plugin, review and enable its hook when Codex asks you to trust it. The synchronous hook validates Last9 write arguments against schemas generated from `dump-tools` and explicitly denies arguments that fail validation. Read-only tools bypass the guard, and malformed hook events (invalid JSON, a missing or non-string `tool_name`, or a missing or non-object `tool_input`) are ignored without a traceback. Codex may continue a tool call if the hook crashes or exceeds its five-second timeout, so this guard is defense in depth: it does not replace server-side validation, OAuth scopes, or user approval.
+
+Regenerate all bundles with `make plugins`; generated files under `plugins/` must not be edited directly.
 
 ---
 
@@ -96,6 +139,8 @@ brew install last9/tap/last9-mcp
 ```
 
 **NPM:**
+
+Requires Node.js 22.23.4+, 24.22.1+ or 26.12.1+: earlier releases accept TLS certificates from the compromised eMudhra intermediates when the installer downloads the binary.
 
 ```bash
 npm install -g @last9/mcp-server@latest
@@ -211,23 +256,97 @@ The NPM route is easier on Windows — no path management.
 
 </details>
 
+### Deep-Link Targets (`/open/v1`)
+
+`get_resource_link` builds offline versioned `/v2/organizations/{org}/open/v1` URLs from a `target` and typed fields (with `service`, `env`, and RFC3339 `start_time_iso`/`end_time_iso` or `lookback_minutes` top-level, and surface parameters under `params`). Legacy `resource_type` links remain supported unchanged.
+
+| Target | Required | Optional |
+| --- | --- | --- |
+| `service.overview`, `service.operations` | `service` | `env`, `params.cluster`, time window |
+| `service.chart` | `service`, `params.chart` | `params.signal`, `params.series`, `env`, `params.cluster`, time window |
+| `operation.detail` | `service`, `params.operation` | `params.operation_type`, `params.operation_name`, `params.operation_value`, `params.net_peer_name`, `env`, `params.cluster`, time window |
+| `operation.chart` | `service`, `params.operation`, `params.chart` | `params.signal`, `params.series`, operation identity params, `env`, `params.cluster`, time window |
+| `exceptions.overview`, `exceptions.chart` | none (`params.chart` for chart) | `service`, `env`, `params.operation`, `params.operation_type`, `params.exception_type`, `params.exception_type_ref`, `params.signal`, `params.series`, `params.cluster`, time window |
+| `database.detail`, `database.chart` | `params.db_system`, `params.host`, `params.source` (`params.chart` for chart) | `params.signal`, `params.series`, `params.cluster`, time window |
+| `synthetic.detail`, `synthetic.chart` | `params.check_id` (`params.chart` for chart) | `params.signal`, `params.series`, `params.cluster`, time window |
+| `llm.overview`, `llm.chart` | none (`params.chart` for chart) | `env`, `params.signal`, `params.series`, `params.cluster`, time window |
+| `coding_agents.overview`, `coding_agents.chart` | none (`params.chart` for chart) | `params.agent`, `params.signal`, `params.series`, `params.cluster`, time window |
+
+Example:
+
+```json
+{
+  "target": "service.chart",
+  "service": "checkout",
+  "env": "prod",
+  "params": { "chart": "response_time", "signal": "response_time_p95", "cluster": "c1" },
+  "start_time_iso": "2026-12-14T10:40:00Z",
+  "end_time_iso": "2026-12-28T10:40:00Z"
+}
+```
+
 ### Environment Variables
 
 | Variable                     | Default              | Description |
 | ---------------------------- | -------------------- | ----------- |
 | `LAST9_REFRESH_TOKEN`        | *(required)*         | Refresh token from [API Access](https://app.last9.io/settings/api-access) |
 | `LAST9_DATASOURCE`           | org default          | Datasource/cluster name — useful when you have multiple Levitate clusters |
-| `LAST9_API_HOST`             | `app.last9.io`       | Override the API host |
-| `LAST9_TOOLSETS`             | all tools            | Comma-separated toolsets to expose (`logs`, `traces`, `metrics`, `alerts`, `dashboards`, `profiles`, `grafana`, `investigate`, `all`). Alias: `LAST9_MCP_TOOLSETS` |
+| `LAST9_FAKE_NOW_ISO`         | *(unset)*            | **For evals/replays only; never set in production.** RFC3339 instant (e.g. `2026-01-02T15:04:05Z`) that replaces the current time when resolving relative windows such as `lookback_minutes`, so runs are reproducible. An invalid value is a startup error. Timeouts, caches and token expiry keep using real time |
+| `LAST9_CHANGELOG_FEED_URL`   | *(unset)*            | **For QA only; never set in production.** Overrides the feed URL the `last9.changelog.published` event reads (default `https://last9.io/rss.xml`) |
+| `LAST9_DOCS_INDEX_URL`       | *(unset)*            | **For QA only; never set in production.** Overrides the docs index URL `search_docs` reads (default `https://last9.io/docs-index.json`) |
+| `LAST9_DOCS_INDEX_TTL`       | `1h`                 | **For QA only; never set in production.** Go duration (e.g. `30s`, `0s`) after which `search_docs` refreshes its cached docs index; an invalid or negative value keeps `1h` |
+| `LAST9_API_HOST`             | `app.last9.io`       | Override the API host, also used for dashboard deep links. A bare `host[:port]`; a scheme or path is a startup error |
+| `LAST9_EVENTS_CURSOR_KEY`    | random per process   | Signs event cursors. Standard base64 of exactly 32 bytes (`openssl rand -base64 32`); anything else is a startup error. Use a different value for each key. Unset, cursors stop working when the server restarts |
+| `LAST9_EVENTS_WEBHOOK_KEY`   | random per process   | Encrypts the caller token stored with a webhook subscription. Same format. To keep deliveries working after a restart, set `LAST9_EVENTS_CURSOR_KEY` too; otherwise they stop until the client subscribes again |
+| `LAST9_CONFIRMATION_KEY`     | random per process   | Signs confirmation prompts (deletes and switching a loop to live) and service choices. Same format. Set the same value on every replica, so a prompt can be answered on any of them. Unset, open prompts stop working when the server restarts |
+| `LAST9_TOOLSETS`             | all tools            | Comma-separated toolsets to expose (`logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `rum`, `grafana`, `investigate`, `all`). Alias: `LAST9_MCP_TOOLSETS` |
 | `LAST9_MCP_READ_ONLY`        | `false`              | Set `true` to serve only read-only tools; see [Read-only mode](#read-only-mode). A value that is not a boolean is a startup error. Alias: `LAST9_READ_ONLY` |
 | `LAST9_MCP_ALLOW_WRITE_TOOLS`| —                    | Comma-separated write tools still served in read-only mode. Alias: `LAST9_ALLOW_WRITE_TOOLS` |
+| `LAST9_DISABLE_ELICITATION`  | `false`              | Set `true` to disable server-side questions and delete confirmation prompts. Clients without MCP elicitation support keep their existing delete behavior; `set_loop_lifecycle` refuses `action_mode=live` unless the client confirms via form elicitation |
 | `LAST9_MAX_GET_LOGS_ENTRIES` | `5000`               | Max entries for chunked `get_logs` requests |
-| `LAST9_USE_LOG_SEARCH_API`   | `false`              | Set `true` to answer `get_logs` and `get_service_logs` with one server-side search call instead of client-side chunking |
+| `LAST9_USE_LOG_SEARCH_API`   | `false`              | Set `true` to answer `get_logs` and `get_service_logs` with one server-side search call instead of client-side chunking. Each call gets 90 seconds, then returns advice to narrow the window; a 502 or 503 is retried once within it |
 | `LAST9_DEBUG_CHUNKING`       | `false`              | Set `true` to log chunk-planning details for `get_logs`, `get_service_logs`, `get_traces` |
 | `LAST9_DISABLE_TELEMETRY`    | `true`               | Set `false` to enable internal OTel tracing |
+| `LAST9_REPORT_TOOL_SIGNALS`  | `false`              | Reporting defaults to false. Self-run HTTP servers opt in explicitly. Hosted enablement is pending backend support and deployment configuration. In HTTP mode it reports content-free struggle patterns. The envelope sends only `schema_version`, `client_name`, `client_version`, and `server_version`; each signal sends only `signal`, `tool_name`, `outcome`, `error_class`, `count`, and `trace_ids`. Timing and argument-change flags remain local; arguments, outputs, prompts, error text, and organization data are never sent |
 | `OTEL_SDK_DISABLED`          | —                    | Standard OTel env var. Overrides `LAST9_DISABLE_TELEMETRY` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`| —                    | OTLP collector endpoint (only when telemetry is enabled) |
 | `OTEL_EXPORTER_OTLP_HEADERS` | —                    | OTLP auth headers (only when telemetry is enabled) |
+
+### Tool phase timing
+
+With internal telemetry enabled, tool spans carry `last9.phase.<phase>.duration_ms`
+(real elapsed milliseconds) and `last9.phase.<phase>.failed` (whether that phase
+returned an error). The same fields are emitted as `tool phase completed` debug
+logs, with `tool` and `phase`, when the configured logger accepts debug records.
+Inputs, query text, credentials and error bodies are not added by these timings.
+
+Tool-signal reporting is independent of OTel telemetry and remains opt-in for self-run
+servers. Reports are best-effort, rate-limited, capped per session, and are dropped on
+failure without delaying or changing tool results. Calls without an isolated HTTP MCP
+session ID and caller identity are not correlated or reported. The caller identity is a
+process-local fixed-size digest used only for isolation; it is never sent or logged and
+does not change authentication or upstream credential selection.
+
+| Tool | Phases |
+| --- | --- |
+| `get_log_patterns` | `sample`: fetch and decode the sample; `mine`: pattern mining; `deep_link`: resolve the optional index and build the link |
+| `get_logs` | `fetch`: fetch, decode and merge results, including retries and optional count sanity checks; `count_sanity`: the nested optional check; `post_process`: guidance, summary and JSON formatting; `deep_link`: index resolution and link construction |
+| `get_service_profile` | `request`: prepare and send the request through the shared API client and read its complete response, before brief formatting |
+
+Only executed phases are recorded, including failed fetches. Optional helpers
+that suppress errors retain that behavior; `failed: false` does not certify that
+an optional link or count check was available. The nested `count_sanity` duration
+is already included in `fetch`; do not add it twice. Fetch time includes client
+work, so it is not a measurement of backend execution alone. Compare these phases
+on equivalent windows and search paths before tuning sampling or caching.
+
+For a latency investigation, replay the same service, datasource, index, window,
+and limits on the baseline and candidate builds. Record the build SHA, tool total,
+phase durations, `last9.logs.search_path`, retry attributes when present, and
+coverage flags. Compare slow calls as well as typical calls. A slow fetch or
+profile request identifies a network/API phase to investigate; backend execution
+needs its own correlated evidence before assigning the tail to the backend.
+These diagnostics alone do not establish a latency improvement.
 
 ### Read-only mode
 
@@ -242,8 +361,12 @@ last9-mcp --read-only --allow-write-tools=acknowledge_alert,mute_alert_group
 - The server refuses to start if an allowed name is not a write tool (a typo, or a read tool's name); the error lists the valid write tools.
 - `--allow-write-tools` without `--read-only` is a startup error, because every write tool is already served.
 - Read-only combines with `--toolsets`: a tool is served only when it passes both. `--toolsets=alerts --read-only --allow-write-tools=mute_alert_group` serves the alerts read tools plus `mute_alert_group`; an allowed write tool outside the chosen toolsets stays hidden.
-- `--http` mode and `dump-tools` honor the same flags and env vars: `go run . dump-tools --read-only` prints the read-only surface.
+- `--http` mode and `dump-tools` honor the same flags and env vars: `go run . dump-tools --read-only` prints the read-only surface, with the server instructions it serves in `instructions`.
 - Read tools' descriptions, schemas and results, and the server instructions, never name a hidden write tool. An allowed write tool can still name its hidden siblings (`create_alert` creates a disabled rule that `patch_alert` enables), so allow such pairs together.
+
+Clients that advertise MCP form elicitation are asked to confirm destructive `delete_*` calls, and `set_loop_lifecycle` calls that switch a loop to live, before Last9 is changed. Declining or dismissing the prompt changes nothing. The confirmation state is signed and bound to the tool arguments. For `delete_*`, clients without form elicitation continue to rely on tool annotations and the calling agent's approval flow, and `--disable_elicitation` / `LAST9_DISABLE_ELICITATION=true` disables the prompt when the client already provides its own. For `set_loop_lifecycle`, switching a loop to `action_mode=live` requires form elicitation: clients without it (including pre-2026-07-28 clients over `--http`) or servers started with `--disable_elicitation` refuse the change even when `confirm_live: true` and return the Last9 UI link so the user can switch it there. In `--http` mode only 2026-07-28 clients, which send capabilities with each request, are asked. A confirmation lasts 15 minutes and works only for the same person, tool and arguments. On servers that do not verify user tokens, all callers count as the same person. Within that time it can be used again, even after a decline. An answer to the go-live question works only while the loop is unchanged since the question; after any change the user is asked again. It works on any replica with the same `LAST9_CONFIRMATION_KEY`.
+
+When `get_service_logs` finds no data for a non-exact service name and the catalog returns two or three close matches, clients that advertise MCP form elicitation are asked to choose the intended service or “None of these.” Accepting a service retries the read with that exact name. Declining, dismissing, or choosing “None of these” runs no additional query. The choice state is signed, valid for 15 minutes, and bound to the person (as described above) and the original arguments; clients without form elicitation receive the existing empty-result guidance unchanged. The same `--disable_elicitation` flag disables these questions.
 
 ---
 
@@ -251,14 +374,15 @@ last9-mcp --read-only --allow-write-tools=acknowledge_alert,mute_alert_group
 
 ### Orientation
 
-- **`get_workspace_overview`** — Recommended first call when a request names no service or tool (one that does goes straight to its tool): environments, which signals (logs, traces, metrics) were seen in the last hour, service and alert-group counts, firing alerts, and the current time in one cheap call. A signal not seen in that hour can still have older data, so it stays queryable. A failed sub-call leaves its field `null` and adds an `errors[]` entry. Served under every toolset
+- **`get_workspace_overview`** — Recommended first call when a request names no service or tool (one that does goes straight to its tool): environments, which signals (logs, traces, metrics) were seen in the last hour, service and alert-group counts, the RUM applications that sent data, firing alerts, and the current time in one cheap call. A signal not seen in that hour can still have older data, so it stays queryable. A failed sub-call leaves its field `null` and adds an `errors[]` entry. Served under every toolset
 - **`get_current_time`** — Current time, plus absolute bounds for `last 2h`, `yesterday` or `since yesterday 9am IST`, in any IANA zone or common abbreviation. Served under every toolset
+- **`send_feedback`** — Lets the agent report a clear MCP server defect or missing capability straight to the Last9 team after checking the tool's inputs and guidance; routine query errors, empty results and usage uncertainty are not reported. The server version and, when the client reports it, the client's name and version are attached (over `--http`, from per-request `_meta` clientInfo or the `Mcp-Session-Id` returned by `initialize`). Served under every named toolset and in `--read-only` mode; left out of `investigate`
 
 ### Service Health
 
 - **`get_service_summary`** — Ranked fleet `(service, env)` rows: interval request_count, throughput_rpm, HTTP 4xx/5xx counts, and gRPC error counts
 - **`get_service_environments`** — Available environments for your services. Run this first — other APM tools need `env` from here
-- **`get_service_performance_details`** — Full breakdown: throughput, error rate, p50/p90/p95/avg/max, apdex, availability
+- **`get_service_performance_details`** — Full breakdown: throughput, error rate, p50/p90/p95/avg/max, apdex, availability (summarized by default; full series with `include_series`)
 - **`get_service_operations_summary`** — Operations grouped by HTTP endpoints, DB calls, messaging, HTTP clients
 - **`get_service_dependency_graph`** — Dependency map with throughput, latency, and error rates for upstream/downstream/infra
 - **`get_apm_service_deviations`** — Compare a current window against an equal-duration baseline: regressions/improvements, Apdex reconciliation, and a terminal outcome (fleet or single service)
@@ -282,18 +406,21 @@ Supports PostgreSQL, MySQL, MongoDB, Redis, Aerospike, and anything else OTel tr
 - **`prometheus_label_values`** — Label values for a given series
 - **`prometheus_labels`** — All labels available for a series
 
-Point these at a different datasource/cluster than the default by setting `LAST9_DATASOURCE`.
+Point these at a different datasource/cluster than the default by setting `LAST9_DATASOURCE`, or per call with `datasource`. An omitted `datasource` uses the default; a unique near miss that the matcher considers safe (such as a case variant) uses its closest match. A missing, extra or transposed letter is not guaranteed to resolve automatically: even one candidate can require confirmation when the edit could affect a region or environment code. Looser or ambiguous matches return candidates and run no query (not an error); unknown names return an error. An additional content block names the datasource used whenever you did not name it exactly. `get_metric_status`, `get_service_profile`, `get_apm_service_deviations`, and `get_log_services` resolve `datasource` the same way.
 
 ### Logs
 
 - **`get_logs`** — Full JSON pipeline log queries (aggregations, filters, field extraction)
-- **`get_service_logs`** — Raw log lines for a service, filterable by severity and body content
+- **`get_service_logs`** — Log lines for a service, filterable by severity and body content; summarized over 20 lines unless `response_mode` is `raw`
 - **`get_log_patterns`** — A service's log lines in a window clustered into message templates, with count, first/last seen, severity mix and a sample
 - **`get_emerging_log_patterns`** — Log templates that are new, increased, decreased or disappeared against a baseline window, with counts from both
+- **`get_log_services`** — Services that send logs (log-only ones included), with envs, indexes, last seen, an exact `total`, and optional name-similarity ranking
 - **`get_log_attributes`** — Global catalog of attributes in the log schema for a time window
 - **`get_log_attributes_for_pipeline`** — Log fields actually present for an in-progress pipeline (scoped discovery), each with its exact `filter_field`
 - **`get_drop_rules`** — Log drop rules from [Last9 Control Plane](https://last9.io/control-plane)
 - **`add_drop_rule`** — Create a new drop rule to cut log volume at the source
+- **`get_remapping_rules`** — Remapping rules (`logs_extract`, `logs_map`, `traces_map`) from [Last9 Control Plane](https://last9.io/control-plane)
+- **`add_remapping_rule`** — Create a remapping rule that extracts or maps log and trace attributes at ingestion
 
 ### Traces
 
@@ -310,7 +437,10 @@ Point these at a different datasource/cluster than the default by setting `LAST9
 - **`get_change_events`** — Deployments, config changes, rollbacks. Correlate incidents with what changed
 - **`analyze_change_impact`** — Did a change break anything? Compares a service and its direct callers before and after a change: golden signals, APM and trace-attribute deviations, new firing alerts, and a verdict (`regression likely` / `possible change` / `no significant change` / `insufficient data`)
 - **`get_alert_groups`** — Configured Compass alert groups with metadata labels, team, tier, and rule counts — including groups with zero rules and groups that are not firing
-- **`get_alert_config`** — Alert rule configurations — searchable by name, severity, type, tags
+- **`get_alert_coverage`** — What you are not alerting on: uncovered golden signals, fully disabled or unrouted alert groups, and rules muted too long, each with a suggested fix tool. Read-only.
+- **`get_alert_config`** — Alert rule configurations — searchable by name, severity, type, tags, and paged under 32 KB
+- **`get_entity_kpis`** — Every KPI (id, name, PromQL, unit) on one alert group, including KPIs no rule uses yet — the ids `create_alert` and `validate_alert_expression` need
+- **`create_kpi`** — Create a KPI (PromQL + unit) on an alert group when no existing KPI fits. Create once and keep the returned id
 - **`get_alerts`** — Currently firing alerts within a time window
 - **`get_alert_rule_state`** — Historical firing state (1/0) per alert rule over a time range, grouped by `rule_id`. Filterable by alert group, rule name, label filters, and state.
 - **`get_notification_channels`** — Configured notification channels (Slack, PagerDuty, email, etc.). `scope=channels` lists the channels themselves (ids for attaching); the default `attached` lists per-alert-group attachments
@@ -318,7 +448,7 @@ Point these at a different datasource/cluster than the default by setting `LAST9
 - **`validate_alert_expression`** — Dry-run an alert expression against an alert group's KPIs without saving anything
 - **`describe_alert_chart`** — Read-only: the alertable signals (key, unit) on a Discover chart (`discover-service`, `discover-exceptions`)
 - **`create_alert`** — Create an alert rule (static, or adaptive via `adaptive_std_cmp`) in an existing alert group; always created disabled as a draft. Create once; refine with `update_alert` / `patch_alert`
-- **`create_alert_from_chart`** — Create a static-threshold alert rule from a Discover chart in one call. Unlike `create_alert`, the rule is enabled immediately
+- **`create_alert_from_chart`** — Create a static-threshold alert rule from a Discover chart in one call. Like `create_alert`, the rule is created disabled as a draft
 - **`update_alert`** — Full replacement of a rule's evaluation config (may return a replacement rule ID)
 - **`patch_alert`** — Partial change to a rule: enable/pause, `mute_until`, responder `properties`, weekly `recurring_mute_schedule` (or `clear_recurring_mute_schedule`)
 - **`delete_alert`** — Permanently delete an alert rule
@@ -330,21 +460,34 @@ Point these at a different datasource/cluster than the default by setting `LAST9
 - **`detach_notification_channel`** — Remove one channel-to-alert-group attachment
 - **`delete_notification_channel`** — Permanently delete a channel that has no attachments
 
-The alert write tools (`create_alert`, `update_alert`, `patch_alert`, `delete_alert`, `create_alert_from_chart`, `mute_alert_group`, `acknowledge_alert`, `reassign_alert`, `create_notification_channel`, `attach_notification_channel`, `detach_notification_channel`, `delete_notification_channel`) need a token with write scope; `delete_alert`, `detach_notification_channel` and `delete_notification_channel` need delete scope instead. They are exposed only in the `alerts` toolset.
+The alert write tools (`create_kpi`, `create_alert`, `update_alert`, `patch_alert`, `delete_alert`, `create_alert_from_chart`, `mute_alert_group`, `acknowledge_alert`, `reassign_alert`, `create_notification_channel`, `attach_notification_channel`, `detach_notification_channel`, `delete_notification_channel`) need a token with write scope; `delete_alert`, `detach_notification_channel` and `delete_notification_channel` need delete scope instead. They are exposed only in the `alerts` toolset.
 
 Rules, channels and attachments these tools create are marked `created_via: last9-mcp` together with the MCP client's name and version (on rules, the `_l9_created_via_` and `_l9_created_via_client_` annotations, which `patch_alert` and `update_alert` keep and callers cannot set). `get_entity_alert_rules` and `get_notification_channels` show the marker, and `delete_alert`, `detach_notification_channel` and `delete_notification_channel` tell agents to clean up only marked resources unless the user names one.
 
 ### Custom Dashboards
 
-- **`list_dashboards`** — All custom dashboards in your org: IDs, names, and metadata
+- **`list_dashboards`** — Custom dashboards filtered by name and paged under 32 KB: IDs, names, last-updated times, authors and lock state
 - **`get_dashboard`** — Full dashboard definition by ID, including panels and queries
+- **`preview_dashboard`** — Read-only preview of an unsaved dashboard or patch: resolved queries, bounded per-panel results and a net panel diff; never saves
 - **`validate_dashboard`** — Read-only lint + execute + classify for a saved dashboard id or an inline `dashboard_definition` over a ≤24h window. Never creates or updates dashboards
-- **`create_dashboard`** — Create a net-new custom dashboard once (panels, queries, metadata). After the id is returned, refine with `update_dashboard`.
-- **`update_dashboard`** — Refine an existing dashboard by ID (full replacement; readonly system dashboards return an error)
+- **`create_dashboard`** — Create a net-new custom dashboard once (panels, queries, metadata). After the id is returned, edit panels with `patch_dashboard`.
+- **`update_dashboard`** — Restructure most of an existing dashboard by ID (full replacement; readonly system dashboards return an error). For individual panel edits use `patch_dashboard`
+- **`patch_dashboard`** — Targeted edits to an existing dashboard by ID (add/update/remove/move panel, set title, set variable); returns a compact diff, not the full dashboard
 - **`delete_dashboard`** — Delete a custom dashboard by ID
+- **`set_dashboard_lock`** — Lock or unlock a custom dashboard by ID (author or org admin only); a locked dashboard refuses update, patch and delete
 - **`list_dashboard_snapshots`** — Frozen point-in-time snapshots for a dashboard (metadata only)
 - **`get_dashboard_snapshot`** — Full frozen snapshot including panel data for RCA / shareable views
 - **`delete_dashboard_snapshot`** — Delete a frozen snapshot by ID
+
+Dashboard authoring is available through MCP `prompts/list` and `prompts/get`, without installing a skill. All three prompts take no arguments:
+
+- **`create_dashboard_guide`** — Discovery, layout and panel selection; validate the complete candidate and run each panel's query before approval, create once, patch targeted edits, then read back.
+- **`dashboard_examples`** — A complete example covering service RED, endpoint latency, status classes, host health, log counts and trace panels, with dependent variables.
+- **`query_guide`** — Counter/gauge/histogram and derived trace metric semantics, instant versus range, rate windows, percentage bounds, and logjson/tracejson rules.
+
+The same content is readable at `last9://reference/create_dashboard_guide`, `last9://reference/dashboard_examples`, and `last9://reference/query_guide`. Prompts and resources remain discoverable under every toolset; executing the workflow needs the relevant tools (for mixed-signal authoring, use `--toolsets=dashboards,investigate`, which also serves `list_datasources`). Read-only sessions can prepare and validate but cannot save. Check tool availability before following a step.
+
+Panel checks currently use `prometheus_range_query`, `prometheus_instant_query`, `get_logs` and `get_traces` alongside `validate_dashboard`. The validator's unsupported query types and simplified defaults do not establish rendering parity. The separate query-check step will switch to `query_panel` after #475 lands.
 
 ### Continuous Profiling
 
@@ -379,15 +522,34 @@ Read-only tools against the org's Grafana instance (via Last9's Grafana proxy). 
 
 **Deep links on every response.** Every tool returns a `deep_link` field — a direct URL into the Last9 dashboard for that exact query and time range. The agent can hand you the link; you click it; you're there.
 
-**Toolsets.** By default the server exposes every tool. Automation hosts that only need investigation (logs/traces/metrics/profiles) can set `LAST9_TOOLSETS=investigate` (or pass `--toolsets=investigate`) so `tools/list` stays small without client-side mass-disable. Named packs: `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `profiles`, `grafana`, `investigate`, `all`. Unknown names fail fast. `get_current_time` and `get_workspace_overview` are served under every toolset. In HTTP mode a request can narrow this further with the `X-Last9-Toolsets` header (see [Per-request toolsets](#per-request-toolsets)). The `metrics` pack alone does **not** include `list_datasources` or `did_you_mean` — use `investigate` (or combine toolsets) when you need those discovery helpers.
+**Toolsets.** By default the server exposes every tool. Automation hosts that only need investigation (logs/traces/metrics/profiles) can set `LAST9_TOOLSETS=investigate` (or pass `--toolsets=investigate`) so `tools/list` stays small without client-side mass-disable. Named packs: `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `rum`, `grafana`, `investigate`, `all`. Unknown names fail fast. `get_current_time` and `get_workspace_overview` are served under every toolset. In HTTP mode a request can narrow this further with the `X-Last9-Toolsets` header (see [Per-request toolsets](#per-request-toolsets)). The `alerts` pack also serves the read-only `prometheus_range_query` and `get_dashboard`, which the `author-alert` prompt calls. The `metrics` pack alone does **not** include `list_datasources` or `did_you_mean` — use `investigate` (or combine toolsets) when you need those discovery helpers.
 
-**Tool reference resources.** Long logjson/tracejson/service-logs/metrics manuals are MCP resources (`last9://reference/logjson`, `last9://reference/tracejson`, `last9://reference/service_logs`, `last9://reference/metrics`, `last9://reference/investigation`), not always-on tool description text. Critical query rules stay on the tool description so agents that never call `resources/read` still get correct construction guidance. Discover org-specific fields with `get_log_attributes` / `get_log_attributes_for_pipeline` (and the trace equivalents)—they are not injected into descriptions.
+**Code Mode direct tools.** Code Mode hides read tools behind `search_tools` and `execute_code` by default. Set `--code-mode-direct-tools=get_service_summary,get_alerts,list_datasources,get_current_time` (or `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`) to keep selected admitted read tools on `tools/list` as well. The flag wins when both are set. Names are case-sensitive; blanks are ignored and duplicates are collapsed. A valid tool outside the active `--toolsets` is omitted, so this option never widens the admitted surface. Direct and sandbox calls share the same handler and guards. Write tools remain direct and cannot run inside the sandbox.
+
+**Discovery caching.** `tools/list` and `server/discover` carry private five-minute cache hints because the served tool surface can depend on caller permissions, toolsets, read-only mode and Code Mode. Prompt and reference-resource lists and resource reads carry public one-hour hints because their content is identical for every caller and changes only when the server is deployed.
+
+**Tool reference resources.** Long logjson/tracejson/service-logs/metrics manuals are MCP resources (`last9://reference/logjson`, `last9://reference/tracejson`, `last9://reference/service_logs`, `last9://reference/metrics`, `last9://reference/investigation`, `last9://reference/alerting`), not always-on tool description text. The alerting manual covers the alert expression grammar, static vs adaptive fields, units, what `validate_alert_expression` checks, and latency / error-rate / saturation rule templates. Critical query rules stay on the tool description so agents that never call `resources/read` still get correct construction guidance. Discover org-specific fields with `get_log_attributes` / `get_log_attributes_for_pipeline` (and the trace equivalents)—they are not injected into descriptions.
 
 **Chunked large results.** `get_logs` and `get_traces` handle large result sets through chunking rather than truncating. The default limit is 5000 entries for logs; configurable via `LAST9_MAX_GET_LOGS_ENTRIES`.
 
 ---
 
 ## Development
+
+### Tool token budget
+
+[tare-mcp](https://github.com/marketplace/actions/tare-mcp) estimates how much context the default tool list takes up in Claude with all toolsets and writes enabled. The badge excludes server instructions, tool results and conversation history.
+
+CI checks [four token budgets](.github/tare/tare.config.json) and verifies the default catalog badge.
+
+| Tool catalog | Writes enabled | Read-only |
+| --- | ---: | ---: |
+| Standard | 64,000 | 47,000 |
+| Code Mode | 25,000 | 3,000 |
+
+Each pull request gets an Actions summary comparing the proposed merge with its base. It shows the cost of each catalog, the remaining budget and the largest changes by tool or schema field. For same-repository PRs, CI updates one comment when costs change or a budget fails. Fork and Dependabot PRs get the summary only.
+
+After changing tool definitions, run `make tare-badge` with Go and Node.js 24.22.1, then commit any changes to `.github/tare/budget.svg`. The check runs locally without Last9 credentials.
 
 <details>
 <summary>HTTP mode, curl testing, building from source</summary>
@@ -403,9 +565,11 @@ export LAST9_PORT=8080
 
 Server starts at `http://localhost:8080/mcp`.
 
+To keep event cursors and webhook subscriptions across restarts, set both `LAST9_EVENTS_CURSOR_KEY` and `LAST9_EVENTS_WEBHOOK_KEY`. If you run more than one replica, give every replica the same keys.
+
 ### Test with curl
 
-The Streamable HTTP handler runs in **stateless** mode, so any request is served independently. An `initialize` handshake and an `Mcp-Session-Id` header are optional — clients that send them still work (the header is accepted and ignored), and clients can also skip straight to `tools/list` / `tools/call`. Every tool is an independent request/response query; the server issues no server→client notifications, so `GET /mcp` (the SSE stream) returns `405`.
+The Streamable HTTP handler runs in **stateless** mode, so any request is served independently. An `initialize` handshake and an `Mcp-Session-Id` header are optional — clients that send them still work, and clients can also skip straight to `tools/list` / `tools/call`. `initialize` returns an `Mcp-Session-Id` that encodes the client's `clientInfo` name and version (each cut to 100 characters), so any replica can attribute the client's later requests without shared state. The ID is checked for format only, not signed, so like `clientInfo` the identity it carries is self-reported; a malformed ID is ignored. Every tool is an independent request/response query; the server issues no server→client notifications, so `GET /mcp` (the SSE stream) returns `405`.
 
 ```bash
 # List tools — a session handshake is optional in stateless mode
@@ -445,7 +609,9 @@ curl -s -X POST http://localhost:8080/mcp \
     -d '{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}'
 ```
 
-Each distinct effective set is served by its own server, built on its first request (tens of milliseconds) and kept until shutdown; a request restating the startup set reuses the startup server. There is no eviction: only named toolsets are accepted, so the cache holds at most one server per combination of them (135 today, about 75 MB of live heap together; a full cache settled near 230 MB resident in testing).
+A gateway that has verified the caller's token can send its scopes in `X-Last9-User-Scopes` (space or comma separated, for example `read` or `read write`). When they lack `write`, the request gets the `--read-only` surface for its toolsets and mode, including any `--allow-write-tools` removed, and the instructions, as on any `--read-only` server, tell the agent how to get write access. A missing or blank header, or one that includes `write`, leaves the request unchanged, and the header never re-enables tools hidden by `--read-only`. It hides tools only; the gateway must still enforce scope on every call.
+
+Each distinct effective set is served by its own server, built on its first request (tens of milliseconds); a request restating the startup set reuses the startup server. Each per-mode and read-only-variant cache retains at most eight inactive servers. A server handling an active request stays pinned until that request completes. When the cache exceeds the limit, it removes the least-recently-used inactive server and shuts it down immediately; requesting that set again rebuilds it.
 
 ### Build from Source
 
@@ -477,7 +643,7 @@ LAST9_HTTP=true ./last9-mcp-server
 
 ### get_workspace_overview
 
-No parameters. Probes the last 60 minutes concurrently, each sub-call with a short timeout, and returns `current_time`, `lookback_minutes`, `environments`, `telemetry` (`logs`/`traces`/`metrics` booleans), `service_count` (distinct services `get_service_summary` ranks, every env), `alert_group_count`, `firing_alert_count` and `errors` (`[{field, error}]`). A field whose sub-call failed is `null` (unknown), never `0` or `false`. The probes are not narrowed by `--toolsets`: toolsets filter which tools are served, and the API token scopes what the server can read.
+No parameters. Probes the last 60 minutes concurrently, each sub-call with a short timeout, and returns `current_time`, `lookback_minutes`, `environments`, `telemetry` (`logs`/`traces`/`metrics` booleans), `service_count` (distinct services `get_service_summary` ranks, every env), `rum_application_count` (distinct RUM application names, every env), `rum_applications` (`[{name, env, platform}]`, one entry per app, env and platform; pass `name` as `app` to the RUM tools), `alert_group_count`, `firing_alert_count` and `errors` (`[{field, error}]`). A field whose sub-call failed is `null` (unknown), never `0` or `false`. The probes are not narrowed by `--toolsets`: toolsets filter which tools are served, and the API token scopes what the server can read.
 
 ### get_current_time
 
@@ -485,6 +651,17 @@ No parameters. Probes the last 60 minutes concurrently, each sub-call with a sho
 - `timezone` (string, optional): IANA name or abbreviation (IST = Asia/Kolkata, PST/PDT, EST/EDT, UTC, GMT). Default UTC. Unknown zones are an error, and so is the ambiguous `CST` (pass `America/Chicago` or `Asia/Shanghai`).
 
 Returns `now` (and `start`/`end` with `range`) as `{iso, epoch_seconds, local}`; `local` appears only for a non-UTC zone.
+
+### send_feedback
+
+Use this only after checking the tool's inputs and guidance reveals a clear Last9 MCP server defect or missing capability. Do not report routine query errors, empty results or uncertainty about how to use a tool.
+
+- `category` (string, required): `bug`, `wrong_result`, `missing_capability`, `confusing_description`, `slow`, `praise` or `other`.
+- `summary` (string, required): One sentence, at most 300 characters.
+- `details` (string, optional, omitted by default): At most 4000 characters. Never include secrets or customer data.
+- `tool_name` (string, optional, omitted by default): The Last9 tool the feedback is about, at most 100 characters.
+
+Returns `feedback_id` only after a complete acknowledgement. A failed call may still have delivered the report; do not send the same feedback again. Limited to 20 reports per user per hour.
 
 ### get_exceptions
 
@@ -495,9 +672,12 @@ Returns `now` (and `start`/`end` with `range`) as `{iso, epoch_seconds, local}`;
 - `span_name` (string, optional): Filter by span name.
 - `env` (string, optional): Filter by environment.
 
+Each row carries `fingerprint` (8 hex chars hashing `exception_type:service_name:span_name`, identical to Discover Exceptions and stable across deploys), `exception_id` (`<fingerprint>-<service_name>-<span_name>`, plus `-<env>` only when `env` is not given), `url` (opens the row in Discover Exceptions for the window), `count` (summed trace-derived exception counters), and optionally `first_seen` / `last_seen` (first and last query step inside the window with occurrences, using at most 60 steps; base steps round up to whole minutes to keep the cap, and a shorter tail bucket is evaluated at the window end; the queried and reported window is normalized inward to whole seconds so the link covers the same evidence; omitted when unavailable).
+
 ### get_service_summary
 
 - `start_time_iso` / `end_time_iso` (string, optional)
+- `service_name` (string, optional): Exact service name; surrounding spaces are trimmed. Omit or leave empty to rank every service; a blank value is refused. Returns counts only; `get_service_performance_details` has latency, apdex and error rate.
 - `env` (string, optional): PromQL regex. Defaults to `.*`. Exact match needs anchors (e.g. `^prod$`).
 - `sort_by` (string, optional): `request_count` (default), `throughput_rpm`, `http_4xx_count`, `http_5xx_count`, or `grpc_error_count`.
 - `limit` (integer, optional): Max ranked rows. Omit or 0 means 10; values above 100 clamp to 100.
@@ -510,10 +690,14 @@ Returns `now` (and `start`/`end` with `range`) as `{iso, epoch_seconds, local}`;
 
 ### get_service_performance_details
 
+Returns a per-series summary by default: `points`, `missing_points` (availability buckets with no traffic, excluded from the stats), `min`, `p50`, `p90`, `p99` (nearest-rank), `max`, `mean`, `last`, `baseline_mean` (mean of the first half of the valid points, not of the window), `delta_pct` (second half of the valid points vs baseline; absent if baseline is 0) and up to 3 `change_points` (`timestamp`, `before_mean`, `after_mean`), for up to 4 series per metric and every response-time quantile (highest mean first; `series_omitted` counts the rest). A series with `points: 0` carries no statistics, and `baseline_mean`/`delta_pct` need at least 6 points (3 per half). `full_series` marks that raw points are available via `include_series`.
+
 - `service_name` (string, required)
 - `lookback_minutes` (integer, optional): Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional)
 - `env` (string, optional): Defaults to `prod`.
+- `top_n` (integer, optional): Max entries per top-operations/top-errors list. Default: 5, or 10 with `include_series=true`. Max 100.
+- `include_series` (boolean, optional): Return every point of every series instead of the summary. Default: false.
 
 ### get_service_operations_summary
 
@@ -535,7 +719,7 @@ Returns `now` (and `start`/`end` with `range`) as `{iso, epoch_seconds, local}`;
 - `lookback_minutes` (integer, optional): Current window. Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional): Explicit current window.
 - `baseline_start_time_iso` / `baseline_end_time_iso` (string, optional): Explicit baseline. Defaults to the immediately preceding equal-duration window.
-- `datasource` (string, optional): Restrict the comparison to one datasource.
+- `datasource` (string, optional): Omit for the default; approximate names resolve as for the Prometheus tools. The response names the default or closest match used; ambiguous names return candidates without querying.
 - `env` (string, optional): Defaults to `prod`.
 - `max_services` / `max_operations` (integer, optional): Default 10, max 10 each.
 
@@ -578,6 +762,7 @@ Returns `now` (and `start`/`end` with `range`) as `{iso, epoch_seconds, local}`;
 - `query` (string, required): The PromQL query.
 - `start_time_iso` / `end_time_iso` (string, optional): Defaults to last 60 min.
 - `lookback_minutes` (float, optional): Default: 60.
+- `step` (integer seconds, optional): Spacing between returned samples, e.g. `120` for one every two minutes. Omitted or `0` keeps the default resolution; must be at most the window and leave at most 11000 points. Every point adds to the response, so a fine step over a wide window can return hundreds of KB.
 
 ### prometheus_instant_query
 
@@ -589,12 +774,18 @@ Returns `now` (and `start`/`end` with `range`) as `{iso, epoch_seconds, local}`;
 
 - `match_query` (string, optional): PromQL filter.
 - `label` (string, required): Label name.
+- `lookback_minutes` (float, optional): Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional)
+
+When no ISO bounds are given, `lookback_minutes` is unset or 60, and `match_query` names one metric (`metric{...}` or `{__name__="metric"}`), an empty 60-minute result is retried once over 4 days; a second text block says which window the result covers.
 
 ### prometheus_labels
 
 - `match_query` (string, optional): PromQL filter.
+- `lookback_minutes` (float, optional): Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional)
+
+Retries an empty single-metric lookup over 4 days, like `prometheus_label_values`. A result holding only `__name__` counts as empty.
 
 ### get_logs
 
@@ -603,6 +794,7 @@ Returns `now` (and `start`/`end` with `range`) as `{iso, epoch_seconds, local}`;
 - `start_time_iso` / `end_time_iso` (string, optional)
 - `limit` (integer, optional): Server default: 5000.
 - `index` (string, optional): `physical_index:<name>` or `rehydration_index:<block_name>`.
+- `response_mode` (string, optional): `summary` (default; also for `null`) or `raw`. A raw-line result over 20 lines comes back as `summary`: `lines_summarized`, `severity_counts` (top six labels, the rest in `other_severities`), `first_timestamp`/`last_timestamp`, a 10-bucket `histogram` over the query window (over the returned lines, with `truncated: true`, when the limit cut the result), and the top `patterns` (`template`, `count`, up to two `samples`) with the rest totalled in `other`, at most 4000 characters; top-level metadata that still does not fit is dropped and named in `dropped_fields`. `raw` returns the lines. Aggregate results are never summarized.
 
 For log-based service inventory, query `physical_index_service_count` first:
 
@@ -616,12 +808,13 @@ Use `service_name` as `ServiceName`, `env` as the environment when present, and 
 
 - `service_name` (string, required)
 - `lookback_minutes` (integer, optional): Default: 60.
-- `limit` (integer, optional): Default: 20.
+- `limit` (integer, optional): Default: 100, or 20 with `response_mode: "raw"`.
 - `env` (string, optional)
 - `severity_filters` (array, optional): e.g. `["error", "warn"]`. OR logic.
 - `body_filters` (array, optional): e.g. `["timeout", "failed"]`. OR logic.
 - `start_time_iso` / `end_time_iso` (string, optional)
 - `index` (string, optional)
+- `response_mode` (string, optional): `summary` (default; also for `null`) or `raw`. Over 20 lines, `logs` is replaced by the same `summary` as `get_logs`, with the other fields kept; `raw` returns the entries.
 
 Multiple filter types combine with AND. Each array uses OR internally.
 Use `get_logs` for broad aggregate counts first; use `get_service_logs` only after narrowing to a service/env/index and a small sample set.
@@ -649,6 +842,15 @@ Takes every `get_log_patterns` parameter (the time range is the current window),
 
 Both thresholds must hold, so a high-volume template whose frequency did not change by `change_factor` is never reported. Returns only changed templates (`new`, `increased`, `decreased`, `disappeared`) with `current` and `baseline` counts; `unchanged_patterns` counts templates in both windows that changed by less than `change_factor`, and `below_min_count_patterns` counts changes dropped for having fewer than `min_count` lines. Frequencies are compared per minute while both samples hold every matching line, per minute estimated from a capped sample's exact `total_matching_lines`, and otherwise as shares of the sample, where `increased`/`decreased` describe composition rather than rate (`comparison_basis`). An empty `patterns` list means no change above both thresholds, not unchanged logs: rarer changes are counted in `below_min_count_patterns`, and a window with `sample_limit_reached` compares samples, not whole windows.
 
+### get_log_services
+
+- `query` (string, optional): Name to rank by; adds `similarity` (percent, word order ignored) and sorts by it, then name.
+- `env` / `index` (string, optional): Exact environment and physical index filters.
+- `lookback_minutes` (number, optional): Default: 60. Unset or 60, with no ISO bounds and nothing found, retried once over 4 days (noted).
+- `start_time_iso` / `end_time_iso` (string, optional)
+- `limit` (integer, optional): 1-100, default 10. `total` counts every matching service; `truncated` says `limit` cut the rows.
+- `datasource` (string, optional)
+
 ### get_log_attributes
 
 - `lookback_minutes` (integer, optional): Default: 15.
@@ -674,6 +876,27 @@ No parameters. Lists drop rules via `GET /otel_settings/drop?region=...`.
 - `filters` (array, required): Each filter: `key`, `value`, `operator` (`equals`/`not_equals`), `conjunction` (`and`).
 - Filter keys must use `attributes["key_name"]` or `resource.attributes["key_name"]` (required by the Last9 API).
 - Creates the rule via `POST /otel_settings/drop?region=...&cluster_id=...`.
+
+### get_remapping_rules
+
+- `rule_type` (string, required): `logs_extract`, `logs_map` or `traces_map`.
+- `region` (string, optional): Default: the configured datasource region.
+- Lists rules via `GET /otel_settings/remapping/{rule_type}?region=...`.
+
+### add_remapping_rule
+
+Creates one rule per call; map rules need one call per `target_attribute`.
+
+- `rule_type` (string, required): `logs_extract`, `logs_map` or `traces_map`.
+- `name` (string, required)
+- `remap_keys` (array, required): Source fields. `logs_extract` with `json`: body field names; with `pattern`: exactly one regex with a named capture group. Map rules: attribute paths, first non-empty wins.
+- `target_attribute` (string, required): `logs_extract`: `log_attributes` or `resource_attributes`. `logs_map`: `service`, `severity` or `resource_deployment.environment`. `traces_map`: `service`.
+- `extract_type` (string, `logs_extract` only, required there): `json` or `pattern`.
+- `action` (string, `logs_extract` only): `upsert` (default) or `insert`.
+- `prefix` (string, `logs_extract` only)
+- `preconditions` (array, `logs_extract` only): At most one `{key, value, operator}`; `operator` is `equals` (default), `not_equals` or `like` (regex).
+- `region` (string, optional): Default: the configured datasource region.
+- Creates the rule via `POST /otel_settings/remapping/{rule_type}?region=...`. Never retried; after a timeout, check with `get_remapping_rules`.
 
 ### get_traces
 
@@ -741,9 +964,9 @@ Requires the companion backend capability to be enabled.
 - `start_time_iso` / `end_time_iso` (string, optional)
 - `lookback_minutes` (integer, optional): Default: 4320 (72 hours).
 - `selected_span_id` (string, optional): Returns attributes, events, and links for that span only.
-- `max_spans` (integer, optional): Default: 500. Maximum: 1000.
+- `max_spans` (integer, optional): Default: 500. Maximum: 1000; the org's redaction policy may cap it lower.
 
-Returns an `investigation-evidence/v1` envelope; the waterfall is under `data`.
+Returns the trace service's `investigation-evidence/v1` envelope unchanged; the waterfall is under `data`. The service builds the waterfall and redacts values under a per-org policy (credentials, query literals, URLs, emails, IPs, user identifiers) before it leaves the backend: `sanitizer` names the policy that ran and `evidence.sanitization` counts what it redacted or truncated. If something needed is redacted, ask an org admin to adjust the policy rather than working around it. The tool refuses a response with no `sanitizer` block, a `sanitizer.version` other than `trace-evidence-sanitizer/v1`, a body that repeats a JSON key, or a body over 512 KiB (lower `max_spans`). Requires the companion backend capability to be enabled.
 
 ### get_change_events
 
@@ -753,11 +976,15 @@ Returns an `investigation-evidence/v1` envelope; the waterfall is under `data`.
 - `env` (string, optional)
 - `event_name` (string, optional): Call without this first to get `available_event_names`.
 
+Broad results over 30,000 bytes are refused; narrow the window or add a service, environment, or event-name filter. `lookback_minutes` must be positive when provided.
+
+Each event carries `summary` (its `summary` label, else `title`, else `commit_message`) and `change_comment` (`change_comment`, else `comment`); an event with no summary label has `summary_missing: true`.
+
 ### analyze_change_impact
 
 Pass exactly one of `change_event` or `service` + `timestamp`.
 
-- `change_event` (object, optional): One element of `get_change_events` `change_events[]`, unchanged. Uses `metric.service`, `metric.deployment_environment` and the earliest `values[].timestamp`.
+- `change_event` (object, optional): One element of `get_change_events` `change_events[]`, unchanged. Uses `metric.service_name` (falling back to legacy `metric.service`), `metric.deployment_environment` and the earliest `values[].timestamp` as fractional Unix seconds. Its `summary` and `change_comment` (else the same labels) are echoed in the report as `change_summary` and `change_comment`.
 - `service` (string, optional): Required with `timestamp` when `change_event` is omitted.
 - `timestamp` (string, optional): RFC3339 or unix seconds, rounded down to the minute.
 - `env` (string, optional): Exact environment. Default: the event's, else all.
@@ -780,6 +1007,19 @@ Configured Compass alert-group inventory for changeboard / label-coverage audits
 
 Returns compact JSON `{"count":N,"groups":[...]}` with `id`, `name`, `type`, `entity_class`, `team`, `tier`, `metadata.labels`, and rule counts. Empty `team` / `labels` means unset.
 
+### get_alert_coverage
+
+Answers "what am I not alerting on?" for a service, an environment, one alert group, or the whole organization when no scope is given. Read-only: it never creates, changes, or unmutes anything. Also served in the `investigate` toolset.
+
+- `service` (string, optional): Service name.
+- `environment` (string, optional): Deployment environment (for example `prod`).
+- `entity_id` (string, optional): Alert group (entity) UUID, as returned by `get_alert_groups`.
+- `muted_days` (integer, optional): Whole days, 1 to 3650. Default: 7; 0 means the default. A rule muted longer than this is a `muted_too_long` gap.
+
+Values are trimmed; blank strings are ignored. Gap kinds: **uncovered_signal** (no enabled rule on latency, error_rate, throughput, or saturation; names a disabled rule that would cover it), **all_rules_disabled** (an alert group whose rules are all disabled), **no_notification_channel** (a rule whose severity no channel on its alert group routes), **muted_too_long** (muted indefinitely or for more than `muted_days`; `muted_since` is the rule's last update and `mute_until` is omitted for an indefinite mute).
+
+Returns compact JSON `{scope, generated_at, complete, summary, counts, groups}`. `groups` holds one `{kind, count, gaps, omitted}` entry per kind present, listing at most 10 gaps per kind (`omitted` counts the rest; narrow the scope to see them); each gap carries `suggested_tool` (`create_alert`, `create_alert_from_chart`, `attach_notification_channel`, or `patch_alert`) and `suggested_args`, holding only inputs that tool accepts (`patch_alert`: `entity_id`, `id` and `is_disabled=false` or `mute_until=0`; `attach_notification_channel`: `alert_group_id` and a `breach`/`threat` `severity`; `create_alert`: `entity_id`; `create_alert_from_chart`: `service_name`); the gap's own `entity_id`, `rule_id` and `signal` are listed beside them. Call the suggested tool only if it is available in the session and the user confirms. `complete` is true only when the API lists no gaps, every count is 0, and at least one alert group matches the scope (exact `service_name` / `env` labels, checked against `get_alert_groups`' list); a scope matching none, a failed lookup, or counts with no listed gaps are not complete, and `summary` says why.
+
 ### get_alert_config
 
 - `search_term` (string, optional): Free-text search across name, group, data source, tags.
@@ -788,6 +1028,33 @@ Returns compact JSON `{"count":N,"groups":[...]}` with `id`, `name`, `type`, `en
 - `rule_type` (string, optional): `static` or `anomaly`.
 - `alert_group_name` / `alert_group_type` / `data_source_name` (string, optional)
 - `tags` (array, optional): All must match (AND logic).
+- `limit` (integer, optional): Rules per page, 1–25. Default: 25.
+- `cursor` (string, optional): The cursor from the previous page, with the same filters. Omit for the first page.
+
+The response starts with the total number of matching rules and lists them in rule ID order. A page ends at `limit` rules, or earlier to stay under 32 KB (a single larger rule is still returned whole), and then gives the `cursor` for the next page. Paging resumes after the last rule ID listed, so patching or deleting listed rules between pages does not skip the rest. A cursor used with different filters is refused.
+
+Each rule lists `Recent Evaluations`: 5 one-minute samples, newest first, each labelled by the UTC minute it ends; the newest ends 1–2 minutes before the call, since the monitor fills the latest minute late. `firing`; `ok` = the monitor reported the rule not firing (normal, resolved, pending or empty state, as `is_firing=0` in `get_alert_rule_state`); `unknown` = no monitor row for the rule (not evaluated yet, or that minute's lookup failed, noted at the top of the response), or a row whose state is none of firing, normal, resolved, pending or empty (e.g. `no_data`, `silenced`). Disabled rules show none.
+
+### get_entity_kpis
+
+Read-only; in the `alerts` and `investigate` toolsets. Lists every KPI on one alert group, including KPIs no alert rule uses yet. Use the returned ids in `expression_args` / `indicators_used`; never invent one.
+
+- `entity_id` (string, required): Alert group/entity UUID, from `get_alert_groups` or `get_alert_config`.
+
+Returns JSON `{"entity_id","count","kpis":[{"id","name","description","query","unit"}]}`, sorted by name. `unit` is a display label: thresholds compare against the raw query value. When no KPI fits, create one with `create_kpi`. An empty group's result names `create_kpi` only when the session serves it; with `--read-only` (unless `--allow-write-tools=create_kpi`) or the `investigate` toolset it says KPI creation needs a writable `alerts` session instead.
+
+### create_kpi
+
+Creates a KPI on an existing alert group; `alerts` toolset only. Use it only when `get_entity_kpis` has no KPI with the query you need. Check the query returns data with `prometheus_range_query` first: the API rejects only a query that does not parse, and saves a valid query for a metric that does not exist.
+
+- `entity_id` (string, required): Alert group/entity UUID.
+- `name` (string, required): Unique within the alert group; a second create with the same name is rejected as a conflict.
+- `query` (string, required): PromQL. To alert on a dashboard panel, take the panel's PromQL from `get_dashboard`.
+- `unit` (string, required): Unit of the query's raw value, e.g. `seconds`, `ms`, `percent`, `ratio`, `count`, `req/s`. It is a label only and converts nothing, so thresholds compare against the raw value.
+- `description` (string, optional)
+- `data_source_id` (string, optional): Defaults to the alert group's data source.
+
+No MCP tool deletes or edits a KPI (use the Last9 UI), so confirm name, query and unit before creating. Create once and keep the returned id for `expression_args` / `indicators_used`; on a name conflict, reuse the existing KPI's id from `get_entity_kpis`. On a timeout or connection error the create may or may not have been applied: check by name with `get_entity_kpis` before retrying. Returns `{"id","name","query","unit"}`.
 
 ### get_alerts
 
@@ -797,16 +1064,16 @@ Returns compact JSON `{"count":N,"groups":[...]}` with `id`, `name`, `type`, `en
 
 ### get_alert_rule_state
 
-- `start_time` (integer, required): Unix epoch start of the range (inclusive).
-- `end_time` (integer, required): Unix epoch end of the range (inclusive).
-- `step` (integer, required): Resolution in seconds between samples. The number of samples `((end_time - start_time) / step + 1)` is capped at 100.
+- `start_time` (integer or string, required): Start of the range (inclusive): Unix epoch seconds (`1718000000`) or RFC3339 (`2024-06-10T06:13:20Z`). Epoch milliseconds, microseconds and nanoseconds are converted to seconds; values before 2000-01-01 are rejected. There is no default window: a call without `start_time` or `end_time` returns an error naming them.
+- `end_time` (integer or string, required): End of the range (inclusive), in the same formats.
+- `step` (integer or duration string such as `"5m"`, optional): Resolution in seconds between samples. When omitted, the step gives about 25 samples (at least 60s, or the whole span when it is under a minute), but no more than 3600s unless the 100-sample cap needs a wider one, and always ends with a sample at `end_time`. An explicit `0` is rejected. Samples run from `start_time` every `step` seconds and always end with one at `end_time`, so there are `ceil((end_time - start_time) / step) + 1` of them, capped at 100: a finer step is raised to `ceil((end_time - start_time) / 99)` and a note says so. Each sample is the rule's state at its timestamp (lookback `min(step, 3600)` seconds), so a firing that starts and resolves between two samples is missed, and any step over 3600s adds a note that the range should be split; to answer "did it fire", use the smallest allowed step, `ceil((end_time - start_time) / 99)`. Ranges up to 7 days are fetched in one request to the alert history API. Longer ranges, and backends without that API (HTTP 404, 405 or 501), fall back to one request per sample, 5 at a time; if those take longer than 60s, the fetched samples are returned with a partial-result note and unfetched timestamps are omitted; if none were fetched, the tool returns an error with retry guidance.
 - `alert_group_id` (string, optional): Filter by alert group ID.
 - `rule_name` (string, optional): Regex filter on rule name.
 - `alert_group_name` (string, optional): Regex filter on alert group name.
-- `label_filters` (string, optional): Comma-separated `key=value` label filters.
+- `label_filters` (string, optional): Exact label matches as comma-separated `key=value` pairs, e.g. `cluster=prod,env=staging` (`key:value` is also accepted). Regex (`=~`), negation (`!=`, `!~`) and alternatives (`a|b`) are rejected: make one call per value.
 - `state` (string, optional): Filter by state (e.g. `firing`).
 
-Returns a JSON map of `rule_id -> [{timestamp, is_firing}]`. A timestamp at which a rule is absent from the upstream response is reported as `is_firing=0` — this means "not observed as firing", not a confirmed normal state.
+Returns a JSON map of `rule_id -> [{timestamp, is_firing}]`. A timestamp at which a rule is absent from the upstream response is reported as `is_firing=0` — this means "not observed as firing", not a confirmed normal state. With `state`, the history API omits samples in the other state instead. Filters that match no rule return `{}` without an error. Adjustments (a coarsened step, an `end_time` up to 15 minutes in the future clamped to now), lookback gaps and partial results are reported in a second `Note:` text block.
 
 ### get_notification_channels
 
@@ -830,7 +1097,7 @@ Dry-runs an expression without saving. Use before `create_alert` / `update_alert
 
 - `entity_id` (string, required): Alert group/entity UUID.
 - `expression` (string, required): Arithmetic over indicators named by their KPI's exact name, e.g. `errors / requests`. At most 3 indicators. Write names with spaces, dots or dashes as-is (`Test Alert / errors`), exactly as `create_alert` saves them.
-- `indicators_used` (object, required, non-empty): Indicator name to KPI UUID owned by `entity_id`. Use each KPI's exact name: this dry-run accepts any name, but `create_alert` and `update_alert` reject `expression_args` keys that are not the bound KPI's name.
+- `indicators_used` (object, required, non-empty): Indicator name to KPI UUID owned by `entity_id`; list the group's KPI ids and names with `get_entity_kpis`. Use each KPI's exact name: this dry-run accepts any name, but `create_alert` and `update_alert` reject `expression_args` keys that are not the bound KPI's name.
 
 Only the arithmetic expression is checked (pass the inner metric expression, not an `adaptive_std_cmp(...)` wrapper); `condition` / `alert_condition` are not. The at-least-one-timeseries check runs only when more than one indicator is used.
 
@@ -857,7 +1124,7 @@ Notification routing is configured on the alert group, not the rule.
 
 ### create_alert_from_chart
 
-Creates a static-threshold rule from a chart described by `describe_alert_chart`. The rule is created enabled and fires as soon as its condition is met.
+Creates a static-threshold rule from a chart described by `describe_alert_chart`. Like `create_alert`, the rule is created disabled as a draft and does not fire; promote it with `patch_alert` `is_disabled=false` only after the user confirms. The chart API creates rules enabled, so the tool disables the rule right after creating it; if that fails, the result is an error naming the rule id, which may be live.
 
 - `surface` / `chart_key` / `service_name` / `signal_key` / `name` (string, required)
 - `env` (string, optional)
@@ -927,10 +1194,12 @@ Hands an alert that already has an owner to another user; acknowledge it first i
 Creates a channel; it routes nothing until attached with `attach_notification_channel`. Create once and keep the id; there is no update tool. Returns only `id`, `name`, `type`, and `send_resolved`.
 
 - `name` (string, required): Unique per type; no colon.
-- `type` (string, required): `slack`, `pagerduty`, `opsgenie`, `email`, or `generic_webhook`.
-- `destination` (string, required): Slack Incoming Webhook URL (or channel ID with `slack_app_mode`), PagerDuty routing key, Opsgenie API key, comma-separated work email addresses on any domain, not only the org's (the API rejects personal-provider addresses such as Gmail, and an org on a personal login accepts only its admin's address), or an HTTPS webhook URL.
+- `type` (string, required): `slack`, `msteams`, `pagerduty`, `opsgenie`, `email`, or `generic_webhook`.
+- `destination` (string, required): Slack Incoming Webhook URL (or channel ID with `slack_app_mode`), Microsoft Teams workflow webhook URL on `*.logic.azure.com`, `*.api.powerplatform.com` or `*.webhook.office.com` (or a `19:...@thread.tacv2` / `19:...@thread.skype` channel ID with `msteams_app_mode`), PagerDuty routing key, Opsgenie API key, comma-separated work email addresses on any domain, not only the org's (the API rejects personal-provider addresses such as Gmail, and an org on a personal login accepts only its admin's address), or an HTTPS webhook URL.
 - `slack_app_mode` (boolean, optional): Slack only. Default: false.
-- `mention_handles` (string, optional): Comma-separated, e.g. `user|U123ABC|name`, `special|here`, `special|channel`.
+- `msteams_app_mode` (boolean, optional): `msteams` only. Default: false.
+- `msteams_team_id` (string, optional): `msteams` with `msteams_app_mode` only.
+- `mention_handles` (string, optional): Comma-separated, e.g. `user|U123ABC|name`, `special|here`, `special|channel`. For `msteams`: `user|<Entra user object GUID>|name` or `tag|<id>|name`.
 - `webhook_headers` (object, optional): `generic_webhook` only.
 - `webhook_ca_certificate` (string, optional): `generic_webhook` only; one PEM CA certificate up to 64 KiB.
 - `send_resolved` (boolean, optional): Default: true.
@@ -966,50 +1235,97 @@ Returns up to 3 closest matches with similarity scores. Use this before any tool
 ### get_service_profile
 
 - `service_name` (string, required): Service to derive a telemetry profile for.
-- `datasource` (string, optional): Datasource name. Omit for the default.
+- `datasource` (string, optional): Datasource name. Omit for the default; an approximate name resolves as for the Prometheus tools.
 
-Returns a short investigation brief followed by the full profile as raw JSON: signal presence (`logs`/`traces`/`metrics` as `present`, `absent`, or `unknown`), language and runtime, deployment environments, log `signal_shape` (`log_format`, `severity_set`, `level_field`), and a recommended ingest fix where one applies. Derived upstream and cached with a ~15 minute TTL.
+Returns a short investigation brief followed by the full profile as raw JSON: signal presence (`logs`/`traces`/`metrics` as `present`, `absent`, or `unknown`), language and runtime, deployment environments, log `signal_shape` (`log_format`, `severity_set`, `level_field`, `trace_context_in_logs`), and a recommended ingest fix where one applies. When the backend reports `freshness`, the brief adds a `last seen` line with `freshness.logs.last_seen` and `freshness.traces.last_seen` (RFC3339, or `none` when null), and a `traces stale` warning when `freshness.traces_stale` is `true`: spans stopped while logs continued, so investigate a regression around `freshness.traces.last_seen`, not missing setup. Derived upstream and cached with a ~15 minute TTL.
 
 Call it before any service-scoped investigation so tool selection matches the service's actual telemetry — skip trace tools when `traces` is `absent`, and when `severity_set` is `none` or `partial` parse severity from `level_field` in the log body rather than using `severity_filters`. `metrics` is always `unknown` and `dependencies` is unpopulated in v1. When `logs` and `traces` are both `absent`, confirm the name with `did_you_mean` before concluding the service is unmonitored.
 
 ### list_dashboards
 
-No parameters. Returns all custom dashboards in the org as a JSON array with `id`, `name`, and metadata.
+- `name` (string, optional): Case-insensitive substring of the dashboard name. Narrows the list and `total`.
+- `limit` (integer, optional): Dashboards per page, 1–200. Default: 100.
+- `cursor` (string, optional): `next_cursor` from the previous page; pass the same `name` with it.
+
+Returns `{"dashboards": [{"id", "name", "updated_at", "created_by", "locked"}], "total", "next_cursor"}`, most recently updated first. `created_by` is omitted when empty; `locked` is omitted when the API does not report `readonly`. `updated_at` is Unix epoch seconds as a string. A page ends early to stay under 32 KB; `next_cursor` is absent on the last page.
 
 ### get_dashboard
 
 - `id` (string, required): Dashboard UUID.
 - `region` (string, optional): Region for panel query population. Defaults to configured datasource region.
 
+The result adds top-level `locked` (`false` when the API omits it) and `created_by` (the author's user id).
+
+To alert on a panel, see `last9://reference/alerting`.
+
 ### validate_dashboard
 
 Read-only. Never creates or updates dashboards. Accept exactly one of `dashboard_id` or `dashboard_definition`.
 
 - `dashboard_id` (string, optional): Saved dashboard UUID to validate.
-- `dashboard_definition` (object, optional): Inline unsaved dashboard body (true dry run).
+- `dashboard_definition` (object, optional): Inline unsaved dashboard body (true dry run). A `{dashboard, metadata}` create envelope is unwrapped to its `dashboard` object.
 - `start_time_iso` / `end_time_iso` (string, optional): Validation window (RFC3339). Must be ≤ 24h.
 - `region` (string, optional): Region for panel query execution.
 
-Returns `dashboard_validation/v1`: per-panel lint + execute classification (`data` / `no_data` / `invalid` / `error`). Day-1 empty results classify as `valid_no_data` without diagnose probes.
+Returns `dashboard_validation/v1`: per-panel lint + execute classification (`data` / `no_data` / `invalid` / `error`). Day-1 empty results classify as `valid_no_data` without diagnose probes. A dashboard with no panels returns `success: false` with `error: "no_panels"`. Panel fields from other formats (Grafana `gridPos`, `title`, `type`, and `targets` on panels that need queries) and mistyped fields are listed per panel in `shape_problems`, counted in `summary.panels_invalid_shape`, and make `overall` `fail`.
+
+### preview_dashboard
+
+Read-only client-side preview. Pass either `dashboard` (the unsaved dashboard object from a create request) or `id` plus `ops` (the same ordered operations as `patch_dashboard`). Required `start_time_iso` and `end_time_iso` are RFC3339 timestamps spanning at most 24 hours. Optional `variables` contains scalar overrides; otherwise dashboard values and built-in defaults apply.
+
+```json
+{
+  "id": "dashboard-id",
+  "ops": [{"op": "update_panel", "panel_id": "panel-id", "fields": {"name": "Request latency"}}],
+  "start_time_iso": "2026-10-01T08:00:00Z",
+  "end_time_iso": "2026-10-01T09:00:00Z"
+}
+```
+
+Returns `saved: false`, a definition/query `validation` summary (including `definition_error` for a create-schema mismatch), and `panels` with `ok` / `empty` / `error` status, resolved queries and target diagnostics. PromQL and LogJSON execute; unsupported query types and unresolved variables make the panel an error. Valid non-query panels are `ok`; invalid panel definitions are `error`. Patch `diff` includes net `panels_added`, `panels_changed` (including moves) and `panels_removed`, plus ordered operation changes. IDs and zero-based indices identify panels; removed indices refer to the original dashboard. Saved panels must have distinct, nonempty IDs.
+
+Limits: 50 panels, 100 queries, 100 operations, 65536 JSON bytes each for input and candidate dashboard, and a 60-second execution deadline. Resolved queries over 65536 JSON bytes are rejected before execution. Evidence keeps at most three samples and 1024 JSON bytes per target, with `truncated: true` when samples are omitted. A JSON report over 262144 bytes fails with guidance to reduce the input.
+
+No dashboard is created or updated. This checks the candidate against the create schema and queries using the existing validator; it does not guarantee backend acceptance or rendering. Backend-assigned IDs, defaults, discarded fields or concurrent edits can change the saved result. The preview uses the same local patch operations and panel-version defaults as a write.
 
 ### create_dashboard
 
-Net-new only. After this call returns `dashboard.id`, refine with `update_dashboard` — do not create again to add, trim, or fix panels.
+Net-new only. After this call returns `dashboard.id`, edit panels with `patch_dashboard` (or restructure with `update_dashboard`) — do not create again to add, trim, or fix panels.
 
 - `dashboard` (object, required): Dashboard definition with `name` and `panels[]`. Each panel requires `name`, `version`, `layout` (`x`, `y`, `w`, `h`), `visualization.type`, and `queries[]`.
 - `metadata` (object, optional): Dashboard metadata — `_category` and `_type` fields (e.g. `{"_category":"custom","_type":"metrics"}`).
 
 ### update_dashboard
 
-Prefer this after create. Full replacement by id (same body as create).
+Use only to restructure most of a dashboard; for adding, editing, removing or moving individual panels use `patch_dashboard`. Full replacement by id (same body as create): every panel must be re-sent exactly.
 
 - `id` (string, required): Dashboard UUID to update.
 - `dashboard` (object, required): Full replacement dashboard body (same shape as create).
-- `metadata` (object, optional): Replacement metadata. Readonly system dashboards return a 403 error.
+- `metadata` (object, optional): Replacement metadata. Readonly system dashboards return a recoverable tool error.
+
+### patch_dashboard
+
+Prefer this over `update_dashboard` for small refinements: unchanged panels are never re-sent. Reads the dashboard, applies `ops` in order and writes it back, so an edit made elsewhere between the read and the write is overwritten. Returns `{dashboard_id, changes[]}`; ops the dashboard already satisfies are left out, and if none changes anything nothing is written. The diff is checked against a re-read after the write: panel `fields` show stored values, `not_stored` lists keys the API dropped and `not_removed` keys it kept despite a `null`. Diff values over 200 characters are shortened in place, keeping their JSON type.
+
+- `id` (string, required): Dashboard UUID to patch.
+- `ops` (array, required): Ops applied in order; if any is invalid nothing is written and the error names it as `ops[i]`.
+  - `add_panel`: `panel` (full panel object; `version` defaults to 1), optional `index` (0-based insert position, default append).
+  - `update_panel`: `panel_id`, `fields` (top-level panel keys to replace; `null` removes a key; `id` cannot change).
+  - `remove_panel`: `panel_id`.
+  - `move_panel`: `panel_id`, `index` (0-based position after the move).
+  - `set_title`: `title` (the dashboard name).
+  - `set_variable`: `variable`; replaces the variable with the same `target`, otherwise appends it.
 
 ### delete_dashboard
 
 - `id` (string, required): Dashboard UUID to delete. Readonly system dashboards cannot be deleted.
+
+### set_dashboard_lock
+
+- `id` (string, required): Dashboard UUID.
+- `locked` (boolean, required): `true` locks the dashboard, `false` unlocks it.
+
+Write tool; call it only when the user explicitly asks. Only the dashboard's author or an org admin can lock or unlock it, and built-in dashboards are always read-only. Returns `{"id", "locked"}` with the resulting state. While locked, `update_dashboard`, `patch_dashboard` and `delete_dashboard` send no write and return a recoverable tool error starting `dashboard is locked` that names the author and suggests unlocking or copying the dashboard with `create_dashboard`.
 
 ### list_dashboard_snapshots
 
@@ -1085,7 +1401,67 @@ No parameters. Returns a safe projection of datasources (no credential fields).
 
 ## Testing
 
-See [TESTING.md](TESTING.md) for integration test setup and instructions.
+Run the test goroutine analyzer without executing the application tests:
+
+```bash
+make lint-test
+```
+
+This runs Go's `testinggoroutine` analyzer over all packages, including their
+`*_test.go` files, and checks it against unsafe and safe fixtures. Both CI test
+workflows run `go vet -testinggoroutine ./...` as a separate step, so cached
+package test results cannot bypass lint enforcement.
+
+The root package also runs the analyzer as a test. Use `go test -count=1 ./...`
+for the full suite with that check uncached: Go's test cache does not track
+internal package source files read by the analyzer subprocess. A plain
+`go test ./...` can reuse the root test's passing result after those files change.
+
+`Fatal`, `Fatalf`, and `FailNow` on `testing.T` or `testing.B` must run in the
+parent test goroutine. Workers should send errors back for the parent to assert:
+
+```go
+errs := make(chan error, 1)
+go func() { errs <- doWork() }()
+if err := <-errs; err != nil {
+    t.Fatal(err)
+}
+```
+
+The analyzer catches direct calls in `go func` closures; it is not a general
+interprocedural check for assertions hidden behind arbitrary helper calls.
+Integration tests skip unless `TEST_REFRESH_TOKEN` is set.
+
+## MCP Registry publishing
+
+`server.json` defines the registry entry `io.github.last9/last9-mcp-server`:
+hosted Streamable HTTP at `https://app.last9.io/api/mcp` with browser OAuth,
+plus local npm installation with a required secret `LAST9_REFRESH_TOKEN`.
+The matching `mcpName` in `package.json` verifies npm package ownership.
+
+The release workflow publishes registry metadata after npm succeeds on a merged
+version-bump PR. Both jobs check out the release tag. The registry job replaces
+the manifest's server and package versions with that release version, verifies
+the pinned publisher binary's Sigstore signature, validates the manifest, and
+authenticates through GitHub Actions OIDC. No additional publishing secret is needed.
+
+The checked-in manifest is a template; its versions are rendered during release.
+Adding this configuration without bumping `package.json` does not publish anything.
+The first registry publication needs a new npm release containing `mcpName`;
+do not manually publish the template against an older npm release without that marker.
+If registry publication fails after npm succeeds, rerun the failed registry job
+for the same release rather than cutting another package release.
+
+Validate metadata without authenticating or publishing using the pinned
+`mcp-publisher` version from the release workflow:
+
+```bash
+mcp-publisher validate
+```
+
+See the [official publishing guide](https://modelcontextprotocol.io/registry/github-actions)
+for publisher installation and verification. Registry metadata does not replace
+hosted OAuth, tenant authorization, or client-specific marketplace review.
 
 ---
 

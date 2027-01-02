@@ -45,7 +45,7 @@ func TestDescriptionDocumentsVerdictsAndThresholds(t *testing.T) {
 		"`" + VerdictNoSignificantChange + "`",
 		"`" + VerdictInsufficientData + "`",
 		"`" + VerdictPossibleChange + "`",
-		fmt.Sprintf("the %d windows right before T", bandWindows),
+		fmt.Sprintf("the %d windows right before the change", bandWindows),
 		fmt.Sprintf("With at least %d,", bandMinWindows),
 		fmt.Sprintf("median + %g×MAD", bandMADMultiplier),
 		fmt.Sprintf("or %g%% (p95) over the median", bandP95MinMovePct),
@@ -53,7 +53,7 @@ func TestDescriptionDocumentsVerdictsAndThresholds(t *testing.T) {
 		"valid answer",
 		fmt.Sprintf("%g percentage point", errorRateIncreasePP),
 		fmt.Sprintf("p95 up at least %g%%", p95LatencyIncreasePct),
-		fmt.Sprintf("throughput (rpm) down at least %g%%", throughputDropPct),
+		fmt.Sprintf("Throughput (rpm) down at least %g%% always counts", throughputDropPct),
 		fmt.Sprintf("%d requests", minRequestsPerWindow),
 		fmt.Sprintf("%d minutes", minAfterMinutes),
 		fmt.Sprintf("default %d", defaultBaselineMinutes),
@@ -74,6 +74,9 @@ func TestDescriptionDocumentsVerdictsAndThresholds(t *testing.T) {
 		"adds `rule_id` and `state`",
 		"with no `env` arg, error rate and throughput sum every env, `\"\"`, while p95 uses `latency_env`",
 		"a new alert still firing at the after window's end (`reason` counts resolved ones)",
+		"error rate and p95 require 100 requests in both windows; throughput requires 100 before and any requests after",
+		"`regressions` contains every verdict trigger",
+		"Evidence lists keep 10 per list",
 	} {
 		if !strings.Contains(description, want) {
 			t.Errorf("description must state %q", want)

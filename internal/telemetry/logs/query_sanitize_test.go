@@ -947,10 +947,14 @@ func decodeGetLogsBody(t *testing.T, result *mcp.CallToolResult) map[string]inte
 func TestGetLogsHandlerAcceptsSafeQuantileInputs(t *testing.T) {
 	field := "attributes['latency_ms']"
 	numericFilter, aggregate := testCanonicalNumericFilter(field), testQuantileAggregate(field)
-	requestCount := 0
+	var requestCount atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestCount++
+		requestCount.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == constants.EndpointLogsSeries {
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"latency_ms":"123"}]}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"dataframe","result":[]}}`))
 	}))
 	defer server.Close()
@@ -983,17 +987,20 @@ func TestGetLogsHandlerAcceptsSafeQuantileInputs(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
 				LogjsonQuery:    tc.stages,
 				LookbackMinutes: 5,
 			})
 			if err != nil {
 				t.Fatalf("handler rejected safe quantile pipeline: %v", err)
 			}
+			if result.IsError {
+				t.Fatalf("handler returned a tool error for safe quantile pipeline: %#v", result)
+			}
 		})
 	}
-	if requestCount != 3 {
-		t.Fatalf("expected one API request per safe case, got %d", requestCount)
+	if got := requestCount.Load(); got != 5 {
+		t.Fatalf("expected discovery and sampling before the unparsed indexed case, plus one query per safe case; got %d requests", got)
 	}
 }
 
@@ -1056,16 +1063,18 @@ func TestPrepareLogJSONQueryRejectsNonMandatoryOrNonNumericRegexGuards(t *testin
 }
 
 func TestGetLogsHandlerPartialGroupedCountSkipsCountSanity(t *testing.T) {
-	logsRequests := 0
-	baselineRequests := 0
+	var logsRequests atomic.Int32
+	var baselineRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case constants.EndpointLogsQueryRange:
-			logsRequests++
+			logsRequests.Add(1)
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"dataframe","result":[{"metric":{"row_count":7,"route":"/a"},"values":[]},{"metric":{"row_count":11,"route":"/b"},"values":[]}]}}`))
+		case constants.EndpointLogsSeries:
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"example-service","route":"/a"}]}`))
 		case constants.EndpointPromQueryInstant:
-			baselineRequests++
+			baselineRequests.Add(1)
 			_, _ = w.Write([]byte(`[{"metric":{},"value":[1700000000,"100"]}]`))
 		default:
 			http.Error(w, "unexpected path", http.StatusNotFound)
@@ -1096,11 +1105,11 @@ func TestGetLogsHandlerPartialGroupedCountSkipsCountSanity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}
-	if logsRequests != 1 {
-		t.Fatalf("expected one logs request, got %d", logsRequests)
+	if got := logsRequests.Load(); got != 2 {
+		t.Fatalf("expected body sampling and the aggregate query, got %d logs requests", got)
 	}
-	if baselineRequests != 0 {
-		t.Fatalf("partial aggregate must skip count sanity baseline, got %d requests", baselineRequests)
+	if got := baselineRequests.Load(); got != 0 {
+		t.Fatalf("partial aggregate must skip count sanity baseline, got %d requests", got)
 	}
 
 	body := decodeGetLogsBody(t, result)
@@ -1663,32 +1672,54 @@ func TestPrepareLogJSONQueryTypedWrongDomainField(t *testing.T) {
 	}
 }
 
-// TestPrepareLogJSONQueryAcceptsTraceIdFilter verifies that TraceId, SpanId, and
-// ParentSpanId are accepted as log field references for log↔trace correlation.
+// TestPrepareLogJSONQueryAcceptsTraceIdFilter verifies that TraceId is accepted
+// as a log field reference for log↔trace correlation.
 func TestPrepareLogJSONQueryAcceptsTraceIdFilter(t *testing.T) {
-	for _, field := range []string{"TraceId", "SpanId", "ParentSpanId"} {
+	_, err := prepareLogJSONQuery([]map[string]interface{}{
+		{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$and": []interface{}{
+					map[string]interface{}{"$neq": []interface{}{"TraceId", ""}},
+				},
+			},
+		},
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{
+				map[string]interface{}{
+					"function": map[string]interface{}{"$count": []interface{}{}},
+					"as":       "log_count",
+				},
+			},
+		},
+	}, "logjson_query")
+	if err != nil {
+		t.Fatalf("TraceId filter should be accepted for log-trace correlation, got: %v", err)
+	}
+}
+
+// The logs API answers a bare SpanId filter with HTTP 400 "invalid JSON
+// pipeline", and ParentSpanId is not a log column; reject both locally and
+// point at the attribute get_log_attributes_for_pipeline returns for span_id.
+func TestPrepareLogJSONQueryRejectsBareSpanIDFields(t *testing.T) {
+	if got := logFieldFilterField("span_id"); got != "attributes['span_id']" {
+		t.Fatalf("logFieldFilterField(span_id) = %q, want attributes['span_id']", got)
+	}
+	for _, field := range []string{"SpanId", "ParentSpanId"} {
 		t.Run(field, func(t *testing.T) {
-			_, err := prepareLogJSONQuery([]map[string]interface{}{
-				{
-					"type": "filter",
-					"query": map[string]interface{}{
-						"$and": []interface{}{
-							map[string]interface{}{"$neq": []interface{}{field, ""}},
-						},
-					},
-				},
-				{
-					"type": "aggregate",
-					"aggregates": []interface{}{
-						map[string]interface{}{
-							"function": map[string]interface{}{"$count": []interface{}{}},
-							"as":       "log_count",
-						},
-					},
-				},
-			}, "logjson_query")
-			if err != nil {
-				t.Fatalf("%s filter should be accepted for log-trace correlation, got: %v", field, err)
+			_, err := prepareLogJSONQuery(logFilterStage(map[string]interface{}{
+				"$eq": []interface{}{field, logTestValidSpanID},
+			}), "logjson_query")
+			var typed *LogPipelineValidationError
+			if !errors.As(err, &typed) {
+				t.Fatalf("expected *LogPipelineValidationError, got %v", err)
+			}
+			if typed.Category != LogValidationWrongDomainField {
+				t.Errorf("category=%q, want %q", typed.Category, LogValidationWrongDomainField)
+			}
+			if !strings.Contains(typed.Message, "attributes['span_id']") {
+				t.Errorf("message should point at attributes['span_id'], got: %q", typed.Message)
 			}
 		})
 	}
@@ -1707,6 +1738,47 @@ func TestPrepareLogJSONQueryAcceptsDottedParseLabelKey(t *testing.T) {
 	}, "logjson_query")
 	if err != nil {
 		t.Fatalf("dotted label key http.status_code should be accepted, got: %v", err)
+	}
+}
+
+func TestQuotedJSONParseSourceKeys(t *testing.T) {
+	for _, tc := range []struct{ parser, key, alias, wantError string }{
+		{"json", "`@timestamp`", "parsed_timestamp", ""},
+		{"json", "`request-id`", "parsed_request_id", ""},
+		{"json", "`X-Request-Id`", "request_id", ""},
+		{"json", "X-Request-Id", "request_id", "`X-Request-Id`"},
+		{"json", "content/type", "content_type", "`content/type`"},
+		{"json", "@timestamp", "parsed_timestamp", "`@timestamp`"},
+		{"json", "`@timestamp", "parsed_timestamp", "invalid"},
+		{"json", "`@time``stamp`", "parsed_timestamp", "invalid"},
+		{"json", "``", "parsed_timestamp", "invalid"},
+		{"json", "`$invalid`", "parsed_timestamp", "invalid"},
+		{"json", "`.hidden`", "hidden", "invalid"},
+		{"json", "`-flag`", "flag", "invalid"},
+		{"json", "`/root`", "root", "invalid"},
+		{"logfmt", "`@timestamp`", "parsed_timestamp", "invalid"},
+		{"regexp", "`@timestamp`", "parsed_timestamp", "capture group number"},
+	} {
+		t.Run(tc.parser+"/"+tc.key, func(t *testing.T) {
+			stage := map[string]interface{}{
+				"type": "parse", "parser": tc.parser, "labels": map[string]interface{}{tc.key: tc.alias},
+			}
+			if tc.parser == "regexp" {
+				stage["pattern"] = `(?P<ts>\S+)`
+			}
+			got, err := prepareLogJSONQuery([]map[string]interface{}{stage}, "logjson_query")
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				labels := got[0]["labels"].(map[string]interface{})
+				if len(labels) != 1 || labels[tc.key] != tc.alias {
+					t.Fatalf("parse labels changed: got %#v, want {%q: %q}", labels, tc.key, tc.alias)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantError, err)
+			}
+		})
 	}
 }
 
@@ -2052,4 +2124,211 @@ func TestPrepareLogJSONQueryCatchAllTips(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSanitizeLogJSONQueryUnwrapsOuterQuotedAndRawMapFields(t *testing.T) {
+	sanitized, err := sanitizeLogJSONQuery([]map[string]interface{}{
+		{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$eq": []interface{}{`"attributes['http.method']"`, "POST"},
+			},
+		},
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{
+				map[string]interface{}{
+					"function": map[string]interface{}{"$count": []interface{}{}},
+					"as":       "count",
+				},
+			},
+			"groupby": map[string]interface{}{
+				`"attributes['http.status_code']"`:          "status",
+				`'resources['deployment.environment']'`:     "env",
+				"LogAttributes['route']":                    "route",
+				"ResourceAttributes['k8s.deployment.name']": "dep",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("sanitizeLogJSONQuery returned error: %v", err)
+	}
+
+	filterEq := sanitized[0]["query"].(map[string]interface{})["$eq"].([]interface{})
+	if filterEq[0] != "attributes['http.method']" {
+		t.Fatalf("expected unwrapped filter field, got %#v", filterEq[0])
+	}
+
+	groupBy := sanitized[1]["groupby"].(map[string]interface{})
+	for _, wantKey := range []string{
+		"attributes['http.status_code']",
+		"resources['deployment.environment']",
+		"attributes['route']",
+		"resources['k8s.deployment.name']",
+	} {
+		if _, ok := groupBy[wantKey]; !ok {
+			t.Errorf("missing normalized groupby key %q in %#v", wantKey, groupBy)
+		}
+	}
+}
+
+func TestSanitizeLogJSONQueryRejectsCollisionAfterQuoteUnwrap(t *testing.T) {
+	_, err := sanitizeLogJSONQuery([]map[string]interface{}{
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{
+				map[string]interface{}{
+					"function": map[string]interface{}{"$count": []interface{}{}},
+					"as":       "count",
+				},
+			},
+			"groupby": map[string]interface{}{
+				"attributes['route']":   "r1",
+				`"attributes['route']"`: "r2",
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "groupby collision") {
+		t.Fatalf("expected groupby collision error, got %v", err)
+	}
+}
+
+func TestPrepareLogJSONQueryExpandsInAndNin(t *testing.T) {
+	t.Run("multi-value $in expands to $or of $eq with coercion and field normalization", func(t *testing.T) {
+		got, err := prepareLogJSONQuery([]map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$in": []interface{}{"service.name", []interface{}{"cart", 42}},
+			},
+		}}, "logjson_query")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		query := got[0]["query"].(map[string]interface{})
+		branches, ok := query["$or"].([]interface{})
+		if !ok || len(branches) != 2 {
+			t.Fatalf("expected 2-branch $or, got %#v", query)
+		}
+		first := branches[0].(map[string]interface{})["$eq"].([]interface{})
+		second := branches[1].(map[string]interface{})["$eq"].([]interface{})
+		if first[0] != "ServiceName" || first[1] != "cart" {
+			t.Fatalf("unexpected first branch: %#v", first)
+		}
+		if second[0] != "ServiceName" || second[1] != "42" {
+			t.Fatalf("unexpected second branch: %#v", second)
+		}
+	})
+
+	t.Run("single-value $in and $nin collapse to $eq and $neq", func(t *testing.T) {
+		got, err := prepareLogJSONQuery([]map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$and": []interface{}{
+					map[string]interface{}{"$in": []interface{}{"ServiceName", []interface{}{"api"}}},
+					map[string]interface{}{"$nin": []interface{}{"SeverityText", []interface{}{"DEBUG"}}},
+				},
+			},
+		}}, "logjson_query")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		andList := got[0]["query"].(map[string]interface{})["$and"].([]interface{})
+		eq := andList[0].(map[string]interface{})["$eq"].([]interface{})
+		neq := andList[1].(map[string]interface{})["$neq"].([]interface{})
+		if eq[0] != "ServiceName" || eq[1] != "api" {
+			t.Fatalf("unexpected single $in result: %#v", eq)
+		}
+		if neq[0] != "SeverityText" || neq[1] != "DEBUG" {
+			t.Fatalf("unexpected single $nin result: %#v", neq)
+		}
+	})
+
+	t.Run("multi-value $nin expands to $and of $neq", func(t *testing.T) {
+		got, err := prepareLogJSONQuery([]map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$nin": []interface{}{"SeverityText", []interface{}{"DEBUG", "TRACE"}},
+			},
+		}}, "logjson_query")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		branches := got[0]["query"].(map[string]interface{})["$and"].([]interface{})
+		if len(branches) != 2 {
+			t.Fatalf("expected 2-branch $and, got %#v", branches)
+		}
+		for i, wantVal := range []string{"DEBUG", "TRACE"} {
+			neq := branches[i].(map[string]interface{})["$neq"].([]interface{})
+			if neq[0] != "SeverityText" || neq[1] != wantVal {
+				t.Fatalf("branch %d = %#v, want [SeverityText %s]", i, neq, wantVal)
+			}
+		}
+	})
+
+	t.Run("sibling keys alongside $in are preserved in $and", func(t *testing.T) {
+		got, err := prepareLogJSONQuery([]map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$in": []interface{}{"ServiceName", []interface{}{"api", "web"}},
+				"$eq": []interface{}{"SeverityText", "ERROR"},
+			},
+		}}, "logjson_query")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		andList, ok := got[0]["query"].(map[string]interface{})["$and"].([]interface{})
+		if !ok || len(andList) != 2 {
+			t.Fatalf("expected 2 entries in $and preserving sibling, got %#v", got[0]["query"])
+		}
+	})
+
+	t.Run("rejects invalid $in shapes and trace-only fields", func(t *testing.T) {
+		many := make([]interface{}, 51)
+		for i := range many {
+			many[i] = "v"
+		}
+		for _, tc := range []struct {
+			name        string
+			query       map[string]interface{}
+			errContains string
+		}{
+			{
+				name:        "empty array",
+				query:       map[string]interface{}{"$in": []interface{}{"ServiceName", []interface{}{}}},
+				errContains: "1 to 50 scalar values",
+			},
+			{
+				name:        "over 50 values",
+				query:       map[string]interface{}{"$in": []interface{}{"ServiceName", many}},
+				errContains: "1 to 50 scalar values",
+			},
+			{
+				name:        "non-array value",
+				query:       map[string]interface{}{"$in": []interface{}{"ServiceName", "api"}},
+				errContains: "1 to 50 scalar values",
+			},
+			{
+				name:        "nested map element",
+				query:       map[string]interface{}{"$in": []interface{}{"ServiceName", []interface{}{map[string]interface{}{"a": "b"}}}},
+				errContains: "scalar",
+			},
+			{
+				name:        "nil element",
+				query:       map[string]interface{}{"$nin": []interface{}{"ServiceName", []interface{}{nil}}},
+				errContains: "scalar",
+			},
+			{
+				name:        "trace-only field rejected",
+				query:       map[string]interface{}{"$in": []interface{}{"SpanName", []interface{}{"GET /"}}},
+				errContains: "trace-only",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := prepareLogJSONQuery([]map[string]interface{}{{"type": "filter", "query": tc.query}}, "logjson_query")
+				if err == nil || !strings.Contains(err.Error(), tc.errContains) {
+					t.Fatalf("expected error containing %q, got %v", tc.errContains, err)
+				}
+			})
+		}
+	})
 }

@@ -1,1 +1,1 @@
-List custom dashboards in the Last9 organization. Returns JSON array of dashboard summaries (id, name, metadata).
+Call directly (skip `get_workspace_overview`) to list custom dashboards, newest first. Optional `name` filter. Skip for net-new dashboards. Returns IDs, updated_at (Unix s), creator, lock state. Total covers matches. 32 KB pages (pass next_cursor as cursor with same name). Use get_dashboard for panels.

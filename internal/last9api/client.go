@@ -10,8 +10,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
+	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 )
@@ -35,43 +38,117 @@ type Request struct {
 	Body   any
 }
 
+const maxErrorBodyBytes = 64 << 10
+
 type options struct {
-	query        url.Values
-	regionHeader bool
-	regionQuery  bool
+	query            url.Values
+	deadlineHeader   time.Duration
+	transportPrefix  string
+	regionHeader     bool
+	regionQuery      bool
+	requiredBody     bool
+	maxResponseBytes int64
+	successStatus    int
+	errorHandler     func(status int, body []byte) error
 }
 
 type Option func(*options)
 
+func WithSuccessStatus(status int) Option { return func(o *options) { o.successStatus = status } }
+
+// WithErrorHandler inspects a non-success response body (up to 64 KiB) before
+// Do truncates it for UpstreamHTTPError. Returning nil falls back to standard handling.
+func WithErrorHandler(fn func(status int, body []byte) error) Option {
+	return func(o *options) { o.errorHandler = fn }
+}
+
 func WithQuery(q url.Values) Option { return func(o *options) { o.query = q } }
+
+func WithDeadlineHeader(maximum time.Duration) Option {
+	return func(o *options) { o.deadlineHeader = maximum }
+}
+
+func WithTransportErrorPrefix(prefix string) Option {
+	return func(o *options) { o.transportPrefix = prefix }
+}
 
 func WithRegionHeader() Option { return func(o *options) { o.regionHeader = true } }
 
 func WithRegionQuery() Option { return func(o *options) { o.regionQuery = true } }
 
+// WithRequiredBody is for reads whose answer is the body: an empty 2xx or data
+// after the JSON value means the answer did not arrive intact.
+func WithRequiredBody() Option { return func(o *options) { o.requiredBody = true } }
+
+// Do buffers the whole body before decoding; this bounds that buffer. Oversized bodies are
+// refused, not truncated, because a JSON prefix never decodes.
+func WithMaxResponseBytes(n int64) Option { return func(o *options) { o.maxResponseBytes = n } }
+
+type ResponseTooLargeError struct {
+	Op       string
+	MaxBytes int64
+}
+
+func (e *ResponseTooLargeError) Error() string {
+	return fmt.Sprintf("%s: response exceeds %d bytes; narrow the request", e.Op, e.MaxBytes)
+}
+
+type ResponseReadError struct {
+	Op  string
+	Err error
+}
+
+func (e *ResponseReadError) Error() string { return fmt.Sprintf("%s: read response: %v", e.Op, e.Err) }
+
+func (e *ResponseReadError) Unwrap() error { return e.Err }
+
 func (c *Client) Do(ctx context.Context, op string, r Request, out any, opts ...Option) error {
 	o := applyOptions(opts)
+	resp, req, err := c.do(ctx, op, r, o)
+	if err != nil {
+		return utils.MarkUnknownWriteOutcome(req, nil, err)
+	}
+	defer resp.Body.Close()
+
+	if !isSuccess(resp.StatusCode) || (o.successStatus != 0 && resp.StatusCode != o.successStatus) {
+		if o.errorHandler != nil {
+			rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+			if handled := o.errorHandler(resp.StatusCode, rawBody); handled != nil {
+				return utils.MarkUnknownWriteOutcome(resp.Request, resp, handled)
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(rawBody))
+		}
+		return utils.MarkUnknownWriteOutcome(resp.Request, resp, utils.NewUpstreamHTTPError(resp, op))
+	}
+	return utils.MarkUnknownWriteOutcome(resp.Request, resp, decodeResponse(resp, op, out, o.requiredBody, o.maxResponseBytes))
+}
+
+// DoResponse sends a request and leaves the response body open for endpoint-specific decoding.
+func (c *Client) DoResponse(ctx context.Context, op string, r Request, opts ...Option) (*http.Response, error) {
+	resp, _, err := c.do(ctx, op, r, applyOptions(opts))
+	return resp, err
+}
+
+func (c *Client) do(ctx context.Context, op string, r Request, o options) (*http.Response, *http.Request, error) {
 
 	token, err := c.resolveToken(ctx, o)
 	if err != nil {
-		return fmt.Errorf("%s: %w", op, err)
+		return nil, nil, fmt.Errorf("%s: %w", op, err)
 	}
 
 	req, err := c.newRequest(ctx, r, o, token)
 	if err != nil {
-		return fmt.Errorf("%s: %w", op, err)
+		return nil, nil, fmt.Errorf("%s: %w", op, err)
 	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return utils.MarkUnknownWriteOutcome(req, nil, fmt.Errorf("%s: %w", op, err))
+		if o.transportPrefix != "" {
+			return nil, req, fmt.Errorf("%s: %w", o.transportPrefix, err)
+		}
+		return nil, req, fmt.Errorf("%s: %w", op, err)
 	}
-	defer resp.Body.Close()
-
-	if !isSuccess(resp.StatusCode) {
-		return utils.MarkUnknownWriteOutcome(req, resp, utils.NewUpstreamHTTPError(resp, op))
-	}
-	return utils.MarkUnknownWriteOutcome(req, resp, decodeResponse(resp, op, out))
+	return resp, req, nil
 }
 
 func applyOptions(opts []Option) options {
@@ -124,6 +201,12 @@ func (c *Client) newRequest(
 		return nil, fmt.Errorf("build request: %w", err)
 	}
 	setHeaders(req, token, r.Body != nil)
+	if o.deadlineHeader > 0 {
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := min(max(time.Until(deadline), 0), o.deadlineHeader).Milliseconds()
+			req.Header.Set(constants.HeaderXLast9Deadline, strconv.FormatInt(remaining, 10))
+		}
+	}
 	if o.regionHeader {
 		req.Header.Set(headerRegion, c.cfg.Region)
 	}
@@ -173,17 +256,37 @@ func isSuccess(status int) bool {
 	return status >= http.StatusOK && status < http.StatusMultipleChoices
 }
 
-func decodeResponse(resp *http.Response, op string, out any) error {
+func decodeResponse(resp *http.Response, op string, out any, required bool, maxBytes int64) error {
 	if out == nil {
 		// A body cut off mid-read means the answer never fully arrived, even after a 2xx.
 		if _, err := io.CopyN(io.Discard, resp.Body, 4<<10); err != nil && err != io.EOF {
-			return fmt.Errorf("%s: read response: %w", op, err)
+			return &ResponseReadError{Op: op, Err: err}
 		}
 		return nil
 	}
-	raw, err := io.ReadAll(resp.Body)
+	if maxBytes <= 0 {
+		maxBytes = utils.DefaultMaxResponseBytes
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return fmt.Errorf("%s: read response: %w", op, err)
+		return &ResponseReadError{Op: op, Err: err}
+	}
+	if int64(len(raw)) > maxBytes {
+		return &ResponseTooLargeError{Op: op, MaxBytes: maxBytes}
+	}
+	if required {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return fmt.Errorf("%s: empty response body", op)
+		}
+		if err := json.Unmarshal(raw, out); err != nil {
+			return fmt.Errorf("%s: decode response: %w", op, err)
+		}
+		return nil
+	}
+	// A *[]byte target takes the body as sent, for tools that relay it unparsed.
+	if b, ok := out.(*[]byte); ok {
+		*b = raw
+		return nil
 	}
 	if len(raw) == 0 {
 		return nil

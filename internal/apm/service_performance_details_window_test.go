@@ -274,10 +274,11 @@ func TestServicePerformanceDetails_RejectsWindowOverMaxDays(t *testing.T) {
 
 	now := time.Now().UTC()
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: now.Add(-400 * 24 * time.Hour).Format(time.RFC3339),
-		EndTimeISO:   now.Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  now.Add(-400 * 24 * time.Hour).Format(time.RFC3339),
+		EndTimeISO:    now.Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -310,10 +311,11 @@ func TestServicePerformanceDetails_NoChunkingUnder35Days(t *testing.T) {
 
 	now := time.Now().UTC()
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
-		EndTimeISO:   now.Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  now.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+		EndTimeISO:    now.Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -348,10 +350,11 @@ func TestServicePerformanceDetails_SplitsWiderWindowIntoChunks(t *testing.T) {
 
 	now := time.Now().UTC()
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: now.Add(-90 * 24 * time.Hour).Format(time.RFC3339),
-		EndTimeISO:   now.Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  now.Add(-90 * 24 * time.Hour).Format(time.RFC3339),
+		EndTimeISO:    now.Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -413,10 +416,11 @@ func TestServicePerformanceDetails_FailingChunkRecordsPartialErrorButOthersMerge
 	handler := NewServicePerformanceDetailsHandler(server.Client(), apmTestConfig(server.URL))
 
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: time.Unix(start, 0).UTC().Format(time.RFC3339),
-		EndTimeISO:   time.Unix(end, 0).UTC().Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  time.Unix(start, 0).UTC().Format(time.RFC3339),
+		EndTimeISO:    time.Unix(end, 0).UTC().Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -489,10 +493,11 @@ func TestServicePerformanceDetails_FailingChunkStillMergesOthers_Throughput(t *t
 	handler := NewServicePerformanceDetailsHandler(server.Client(), apmTestConfig(server.URL))
 
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: time.Unix(start, 0).UTC().Format(time.RFC3339),
-		EndTimeISO:   time.Unix(end, 0).UTC().Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  time.Unix(start, 0).UTC().Format(time.RFC3339),
+		EndTimeISO:    time.Unix(end, 0).UTC().Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -559,10 +564,11 @@ func TestServicePerformanceDetails_FailingChunkStillMergesOthers_TopRTQuery(t *t
 	handler := NewServicePerformanceDetailsHandler(server.Client(), apmTestConfig(server.URL))
 
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: time.Unix(start, 0).UTC().Format(time.RFC3339),
-		EndTimeISO:   time.Unix(end, 0).UTC().Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  time.Unix(start, 0).UTC().Format(time.RFC3339),
+		EndTimeISO:    time.Unix(end, 0).UTC().Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -635,10 +641,11 @@ func TestServicePerformanceDetails_Exactly366Days_Accepted(t *testing.T) {
 
 	now := time.Now().UTC()
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: now.Add(-time.Duration(maxServicePerformanceWindowDays) * 24 * time.Hour).Format(time.RFC3339),
-		EndTimeISO:   now.Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  now.Add(-time.Duration(maxServicePerformanceWindowDays) * 24 * time.Hour).Format(time.RFC3339),
+		EndTimeISO:    now.Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -663,10 +670,11 @@ func TestServicePerformanceDetails_366DaysPlus1Second_Rejected(t *testing.T) {
 
 	now := time.Now().UTC()
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: now.Add(-(time.Duration(maxServicePerformanceWindowDays)*24*time.Hour + time.Second)).Format(time.RFC3339),
-		EndTimeISO:   now.Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  now.Add(-(time.Duration(maxServicePerformanceWindowDays)*24*time.Hour + time.Second)).Format(time.RFC3339),
+		EndTimeISO:    now.Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -717,10 +725,11 @@ func TestServicePerformanceDetails_QueryStrings_SingleChunkUsesRateInterval(t *t
 
 	now := time.Now().UTC()
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339), // 10 days = 240h outer window
-		EndTimeISO:   now.Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  now.Add(-10 * 24 * time.Hour).Format(time.RFC3339), // 10 days = 240h outer window
+		EndTimeISO:    now.Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args); err != nil {
@@ -789,10 +798,11 @@ func TestServicePerformanceDetails_QueryStrings_ChunkedUsesRateIntervalAndChunkW
 	handler := NewServicePerformanceDetailsHandler(server.Client(), apmTestConfig(server.URL))
 
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: time.Unix(start, 0).UTC().Format(time.RFC3339),
-		EndTimeISO:   time.Unix(end, 0).UTC().Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  time.Unix(start, 0).UTC().Format(time.RFC3339),
+		EndTimeISO:    time.Unix(end, 0).UTC().Format(time.RFC3339),
+		Env:           "prod",
 	}
 	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args); err != nil {
 		t.Fatalf("handler returned error: %v", err)
@@ -832,9 +842,9 @@ func TestServicePerformanceDetails_QueryStrings_ChunkedUsesRateIntervalAndChunkW
 		if !ok {
 			t.Fatalf("topRTQuery timestamp %d doesn't match any expected chunk end", ts)
 		}
-		wantSelector := fmt.Sprintf("[%dm]", wantWidth)
+		wantSelector := fmt.Sprintf("[%dm:1m]", wantWidth)
 		if !strings.Contains(q, wantSelector) {
-			t.Errorf("expected topRTQuery for chunk ending %d to use its own width %s as inner selector, got: %s", ts, wantSelector, q)
+			t.Errorf("expected topRTQuery for chunk ending %d to use its own width %s as subquery selector, got: %s", ts, wantSelector, q)
 		}
 		if strings.Contains(q, "[5m]") {
 			t.Errorf("topRTQuery should use the chunk's own width, not the fixed 5m selector: %s", q)
@@ -919,10 +929,11 @@ func TestServicePerformanceDetails_MultiChunkTopKMergeAtHandlerLevel(t *testing.
 	handler := NewServicePerformanceDetailsHandler(server.Client(), apmTestConfig(server.URL))
 
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: time.Unix(start, 0).UTC().Format(time.RFC3339),
-		EndTimeISO:   time.Unix(end, 0).UTC().Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  time.Unix(start, 0).UTC().Format(time.RFC3339),
+		EndTimeISO:    time.Unix(end, 0).UTC().Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -953,6 +964,65 @@ func TestServicePerformanceDetails_MultiChunkTopKMergeAtHandlerLevel(t *testing.
 	wantTopErrors := []map[string]int64{{"404": 20}, {"500": 8}}
 	if !reflect.DeepEqual(details.TopErrors, wantTopErrors) {
 		t.Errorf("expected cross-chunk summed TopErrors %+v, got %+v", wantTopErrors, details.TopErrors)
+	}
+}
+
+func TestServicePerformanceDetails_StructuredTopErrItemsSumStatusCodes(t *testing.T) {
+	row := func(spanName, statusCode, value string) map[string]any {
+		return map[string]any{
+			"metric": map[string]string{"span_name": spanName, "span_kind": "SPAN_KIND_SERVER", "http_status_code": statusCode},
+			"value":  []any{float64(0), value},
+		}
+	}
+	rows := []map[string]any{row("GET /a", "500", "4"), row("GET /a", "503", "4"), row("GET /b", "500", "6")}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload struct {
+			Query string `json:"query"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		if r.URL.Path == constants.EndpointPromQueryInstant && strings.Contains(payload.Query, "process_runtime_name, exception_type)") {
+			_ = json.NewEncoder(w).Encode(rows)
+			return
+		}
+		w.Write([]byte("[]"))
+	}))
+	defer server.Close()
+	handler := NewServicePerformanceDetailsHandler(server.Client(), apmTestConfig(server.URL))
+
+	end := time.Now().UTC().Truncate(time.Minute)
+	for _, tc := range []struct {
+		name   string
+		window time.Duration
+		want   int64
+	}{
+		{"one_chunk", 24 * time.Hour, 8},
+		{"two_chunks", 40 * 24 * time.Hour, 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ServicePerformanceDetailsArgs{
+				ServiceName:   "svc",
+				StartTimeISO:  end.Add(-tc.window).Format(time.RFC3339),
+				EndTimeISO:    end.Format(time.RFC3339),
+				TopN:          1,
+				IncludeSeries: true,
+			})
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			var details ServicePerformanceDetails
+			if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &details); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			wantLegacy := []map[string]int64{{"GET /a-SPAN_KIND_SERVER-----": tc.want}}
+			if !reflect.DeepEqual(details.TopOperations.ByErrorRate, wantLegacy) {
+				t.Errorf("by_error_rate = %+v, want %+v", details.TopOperations.ByErrorRate, wantLegacy)
+			}
+			items := details.TopOperationItems.ByErrorRate
+			if len(items) != 1 || items[0].Operation != "GET /a" || items[0].Value != float64(tc.want) {
+				t.Errorf("structured by_error_rate = %+v, want GET /a with %d", items, tc.want)
+			}
+		})
 	}
 }
 
@@ -998,10 +1068,11 @@ func TestServicePerformanceDetails_ThreeChunkWindow_MergedSeriesOrderedContiguou
 	handler := NewServicePerformanceDetailsHandler(server.Client(), apmTestConfig(server.URL))
 
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: time.Unix(start, 0).UTC().Format(time.RFC3339),
-		EndTimeISO:   time.Unix(end, 0).UTC().Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  time.Unix(start, 0).UTC().Format(time.RFC3339),
+		EndTimeISO:    time.Unix(end, 0).UTC().Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -1083,10 +1154,11 @@ func TestServicePerformanceDetails_MalformedJSONChunk_RecordsPartialErrorOthersM
 	handler := NewServicePerformanceDetailsHandler(server.Client(), apmTestConfig(server.URL))
 
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: time.Unix(start, 0).UTC().Format(time.RFC3339),
-		EndTimeISO:   time.Unix(end, 0).UTC().Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  time.Unix(start, 0).UTC().Format(time.RFC3339),
+		EndTimeISO:    time.Unix(end, 0).UTC().Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -1177,11 +1249,12 @@ func TestServicePerformanceDetails_TopN(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					now := time.Now().UTC()
 					args := ServicePerformanceDetailsArgs{
-						ServiceName:  "svc",
-						StartTimeISO: now.Add(-time.Duration(windowCase.windowDays) * 24 * time.Hour).Format(time.RFC3339),
-						EndTimeISO:   now.Format(time.RFC3339),
-						Env:          "prod",
-						TopN:         tc.topN,
+						IncludeSeries: true,
+						ServiceName:   "svc",
+						StartTimeISO:  now.Add(-time.Duration(windowCase.windowDays) * 24 * time.Hour).Format(time.RFC3339),
+						EndTimeISO:    now.Format(time.RFC3339),
+						Env:           "prod",
+						TopN:          tc.topN,
 					}
 					result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
 					if err != nil {
@@ -1236,11 +1309,12 @@ func TestServicePerformanceDetails_TopNClampsToMax(t *testing.T) {
 
 	now := time.Now().UTC()
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: now.Add(-90 * 24 * time.Hour).Format(time.RFC3339), // 90 days -> multi-chunk
-		EndTimeISO:   now.Format(time.RFC3339),
-		Env:          "prod",
-		TopN:         1000000,
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  now.Add(-90 * 24 * time.Hour).Format(time.RFC3339), // 90 days -> multi-chunk
+		EndTimeISO:    now.Format(time.RFC3339),
+		Env:           "prod",
+		TopN:          1000000,
 	}
 
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
@@ -1327,10 +1401,11 @@ func TestServicePerformanceDetails_PerChunkTimeoutOnlyAppliedWhenChunked(t *test
 		handler := NewServicePerformanceDetailsHandler(client, apmTestConfig(server.URL))
 		now := time.Now().UTC()
 		args := ServicePerformanceDetailsArgs{
-			ServiceName:  "svc",
-			Env:          "prod",
-			StartTimeISO: now.Add(-1 * time.Hour).Format(time.RFC3339),
-			EndTimeISO:   now.Format(time.RFC3339),
+			IncludeSeries: true,
+			ServiceName:   "svc",
+			Env:           "prod",
+			StartTimeISO:  now.Add(-1 * time.Hour).Format(time.RFC3339),
+			EndTimeISO:    now.Format(time.RFC3339),
 		}
 		_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
 		if err != nil {
@@ -1359,10 +1434,11 @@ func TestServicePerformanceDetails_PerChunkTimeoutOnlyAppliedWhenChunked(t *test
 		handler := NewServicePerformanceDetailsHandler(client, apmTestConfig(server.URL))
 		now := time.Now().UTC()
 		args := ServicePerformanceDetailsArgs{
-			ServiceName:  "svc",
-			Env:          "prod",
-			StartTimeISO: now.Add(-90 * 24 * time.Hour).Format(time.RFC3339),
-			EndTimeISO:   now.Format(time.RFC3339),
+			IncludeSeries: true,
+			ServiceName:   "svc",
+			Env:           "prod",
+			StartTimeISO:  now.Add(-90 * 24 * time.Hour).Format(time.RFC3339),
+			EndTimeISO:    now.Format(time.RFC3339),
 		}
 		_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
 		if err != nil {
@@ -1418,10 +1494,11 @@ func TestServicePerformanceDetails_EnvMatcherScope(t *testing.T) {
 
 			now := time.Now().UTC()
 			args := ServicePerformanceDetailsArgs{
-				ServiceName:  "svc",
-				Env:          tc.env,
-				StartTimeISO: now.Add(-60 * time.Minute).Format(time.RFC3339),
-				EndTimeISO:   now.Format(time.RFC3339),
+				IncludeSeries: true,
+				ServiceName:   "svc",
+				Env:           tc.env,
+				StartTimeISO:  now.Add(-60 * time.Minute).Format(time.RFC3339),
+				EndTimeISO:    now.Format(time.RFC3339),
 			}
 
 			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)

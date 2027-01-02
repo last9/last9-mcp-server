@@ -39,7 +39,7 @@ func TestInputValidationRejectsBeforeAnyRequest(t *testing.T) {
 	change := recentChange()
 	event := &change_events.TimeSeries{
 		Metric: map[string]string{"service": "checkout"},
-		Values: []change_events.TimeSeriesPoint{{Timestamp: uint64(change.Unix()), Value: 1}},
+		Values: []change_events.TimeSeriesPoint{{Timestamp: float64(change.Unix()), Value: 1}},
 	}
 	cases := map[string]struct {
 		args AnalyzeChangeImpactArgs
@@ -73,10 +73,10 @@ func TestChangeEventFormUsesServiceEnvAndEarliestPoint(t *testing.T) {
 	change := recentChange()
 	f := &fakeLast9{change: change, baseline: flatWindow(), after: flatWindow()}
 	report, err := runTool(t, f, AnalyzeChangeImpactArgs{ChangeEvent: &change_events.TimeSeries{
-		Metric: map[string]string{"service": "checkout", "deployment_environment": "prod", "event_name": "deploy"},
+		Metric: map[string]string{"service_name": "checkout", "service": "legacy", "deployment_environment": "prod", "event_name": "deploy"},
 		Values: []change_events.TimeSeriesPoint{
-			{Timestamp: uint64(change.Add(time.Minute).Unix()), Value: 1},
-			{Timestamp: uint64(change.Unix()), Value: 1},
+			{Timestamp: float64(change.Add(time.Minute).Unix()), Value: 1},
+			{Timestamp: float64(change.Unix()), Value: 1},
 		},
 	}})
 	if err != nil {
@@ -166,4 +166,62 @@ func TestAfterWindowIsCappedAtNow(t *testing.T) {
 	if report.Windows.AfterMinutes > 21 || report.Windows.AfterMinutes < 20 || report.Windows.RequestedAfterMinutes != 60 {
 		t.Fatalf("windows = %+v, want the after window capped at now", report.Windows)
 	}
+}
+
+func TestChangeEventPropagatesSummaryAndComment(t *testing.T) {
+	change := recentChange()
+	f := &fakeLast9{change: change, baseline: flatWindow(), after: flatWindow()}
+
+	t.Run("from promoted fields", func(t *testing.T) {
+		report, err := runTool(t, f, AnalyzeChangeImpactArgs{ChangeEvent: &change_events.TimeSeries{
+			Summary:       "Rolled out v2",
+			ChangeComment: "Fixes timeout",
+			Metric:        map[string]string{"service_name": "checkout", "deployment_environment": "prod"},
+			Values:        []change_events.TimeSeriesPoint{{Timestamp: float64(change.Unix()), Value: 1}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.ChangeSummary != "Rolled out v2" || report.ChangeComment != "Fixes timeout" {
+			t.Fatalf("summary=%q comment=%q", report.ChangeSummary, report.ChangeComment)
+		}
+	})
+
+	t.Run("promoted fields win over conflicting labels", func(t *testing.T) {
+		report, err := runTool(t, f, AnalyzeChangeImpactArgs{ChangeEvent: &change_events.TimeSeries{
+			Summary:       "Rolled out v2",
+			ChangeComment: "Fixes timeout",
+			Metric:        map[string]string{"service_name": "checkout", "deployment_environment": "prod", "summary": "label summary", "change_comment": "label comment"},
+			Values:        []change_events.TimeSeriesPoint{{Timestamp: float64(change.Unix()), Value: 1}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.ChangeSummary != "Rolled out v2" || report.ChangeComment != "Fixes timeout" {
+			t.Fatalf("summary=%q comment=%q", report.ChangeSummary, report.ChangeComment)
+		}
+	})
+
+	t.Run("falls back to metric labels", func(t *testing.T) {
+		report, err := runTool(t, f, AnalyzeChangeImpactArgs{ChangeEvent: &change_events.TimeSeries{
+			Metric: map[string]string{"service_name": "checkout", "deployment_environment": "prod", "commit_message": "fix: pool leak", "comment": "urgent patch"},
+			Values: []change_events.TimeSeriesPoint{{Timestamp: float64(change.Unix()), Value: 1}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.ChangeSummary != "fix: pool leak" || report.ChangeComment != "urgent patch" {
+			t.Fatalf("summary=%q comment=%q", report.ChangeSummary, report.ChangeComment)
+		}
+	})
+
+	t.Run("omitted when absent or service+timestamp form used", func(t *testing.T) {
+		report, err := runTool(t, f, serviceArgs(change))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.ChangeSummary != "" || report.ChangeComment != "" {
+			t.Fatalf("expected empty summary/comment, got %q / %q", report.ChangeSummary, report.ChangeComment)
+		}
+	})
 }

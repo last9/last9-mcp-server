@@ -1,6 +1,7 @@
 package apm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/prom"
@@ -20,50 +20,77 @@ import (
 )
 
 type GetMetricStatusArgs struct {
-	Metric        string  `json:"metric" jsonschema:"(Required) Metric name (e.g. up) or PromQL series selector (e.g. up{job=\"api\"})"`
-	WindowMinutes float64 `json:"window_minutes" jsonschema:"(Required) Lookback window in minutes for liveness and cadence probes (minimum: 1). Prefer a window that can cover at least a few emission intervals for slow metrics (e.g. 5760 for daily CloudWatch metrics)."`
-	Datasource    string  `json:"datasource,omitempty" jsonschema:"Name of the datasource to query. If omitted, uses the default configured datasource."`
+	Metric        string  `json:"metric" jsonschema:"(Required) Metric or PromQL selector"`
+	WindowMinutes float64 `json:"window_minutes" jsonschema:"(Required) Minutes (min 1). Cover several emission intervals."`
+	Datasource    string  `json:"datasource,omitempty" jsonschema:"Omit for default. Near misses use the closest match, reported separately."`
 }
 
 type GetMetricStatusResult struct {
-	Live                    bool    `json:"live"`
-	SeriesCount             int     `json:"series_count"`
-	LastSampleAgeSeconds    float64 `json:"last_sample_age_seconds"`
-	InferredIntervalSeconds float64 `json:"inferred_interval_seconds"`
-	SuggestedWindow         string  `json:"suggested_window"`
+	Live                 bool    `json:"live"`
+	SeriesCount          int     `json:"series_count"`
+	LastSampleAgeSeconds float64 `json:"last_sample_age_seconds"`
+	// Null, never 0, when the window holds too few samples to infer a cadence.
+	InferredIntervalSeconds *float64 `json:"inferred_interval_seconds"`
+	SuggestedWindow         string   `json:"suggested_window"`
+	Note                    string   `json:"note,omitempty"`
 }
 
 func NewGetMetricStatusHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetMetricStatusArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetMetricStatusArgs) (*mcp.CallToolResult, any, error) {
-		status, err := computeGetMetricStatus(ctx, client, cfg, args)
+		if err := validateGetMetricStatusArgs(args); err != nil {
+			return nil, nil, err
+		}
+		choice, err := chooseDatasource(cfg, args.Datasource)
 		if err != nil {
 			return nil, nil, err
 		}
-		payload, err := json.Marshal(status)
+		if choice.candidates != nil {
+			return ambiguousDatasourceResult(args.Datasource, choice), nil, nil
+		}
+		endTime := utils.Now().UTC().Unix()
+		status, err := computeGetMetricStatus(ctx, client, choice.cfg, metricStatusRequest{Args: args, EndTime: endTime})
 		if err != nil {
+			return nil, nil, err
+		}
+		// HTML escaping would show the note's <fragment> placeholder as <fragment>.
+		var payload bytes.Buffer
+		enc := json.NewEncoder(&payload)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(status); err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal get_metric_status response: %w", err)
 		}
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}},
-		}, nil, nil
+		startTime := endTime - int64(math.Round(args.WindowMinutes*60))
+		res := withDatasourceNote(&mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: strings.TrimSuffix(payload.String(), "\n")}},
+		}, choice.note)
+		return withMetricsLink(res, choice.cfg, metricsLink{
+			StartSec: startTime,
+			EndSec:   endTime,
+			Query:    metricSelector(strings.TrimSpace(args.Metric)),
+		}), nil, nil
 	}
 }
 
-func computeGetMetricStatus(ctx context.Context, client *http.Client, cfg models.Config, args GetMetricStatusArgs) (GetMetricStatusResult, error) {
-	metric := strings.TrimSpace(args.Metric)
-	if metric == "" {
-		return GetMetricStatusResult{}, fmt.Errorf("metric is required")
+func validateGetMetricStatusArgs(args GetMetricStatusArgs) error {
+	if strings.TrimSpace(args.Metric) == "" {
+		return fmt.Errorf("metric is required")
 	}
 	if args.WindowMinutes < 1 {
-		return GetMetricStatusResult{}, fmt.Errorf("window_minutes must be at least 1")
+		return fmt.Errorf("window_minutes must be at least 1")
 	}
+	return nil
+}
 
-	queryCfg, err := resolveDatasourceCfg(cfg, args.Datasource)
-	if err != nil {
-		return GetMetricStatusResult{}, err
-	}
+// metricStatusRequest is one get_metric_status evaluation: the tool arguments
+// and the end time every probe (and the result link) shares.
+type metricStatusRequest struct {
+	Args    GetMetricStatusArgs
+	EndTime int64
+}
 
-	endTime := time.Now().UTC().Unix()
+func computeGetMetricStatus(ctx context.Context, client *http.Client, queryCfg models.Config, req metricStatusRequest) (GetMetricStatusResult, error) {
+	args, endTime := req.Args, req.EndTime
+	metric := strings.TrimSpace(args.Metric)
 	dur := promDurationFromMinutes(args.WindowMinutes)
 	sel := metricSelector(metric)
 
@@ -76,28 +103,45 @@ func computeGetMetricStatus(ctx context.Context, client *http.Client, cfg models
 		return GetMetricStatusResult{
 			Live:        false,
 			SeriesCount: 0,
+			Note:        fmt.Sprintf("No series matched `%s` in the last %s: either it emits less often than that (widen `window_minutes`) or the name is wrong (check it with `prometheus_label_values`, label `__name__`, `match_query` such as `{__name__=~\".*<fragment>.*\"}`).", sel, dur),
 		}, nil
 	}
 
 	ageQuery := fmt.Sprintf("time() - timestamp(%s[%s])", sel, dur)
-	ages, err := queryInstantValues(ctx, client, queryCfg, ageQuery, endTime)
+	var (
+		ages     []float64
+		interval *float64
+	)
+	err = utils.RunOrdered(ctx,
+		func(ctx context.Context) error {
+			var err error
+			ages, err = queryInstantValues(ctx, client, queryCfg, ageQuery, endTime)
+			return err
+		},
+		func(ctx context.Context) error {
+			var err error
+			interval, err = inferIntervalSeconds(ctx, client, queryCfg, sel, dur, endTime)
+			return err
+		},
+	)
 	if err != nil {
 		return GetMetricStatusResult{}, err
 	}
 	lastAge := minPositiveOrZero(ages)
 
-	interval, err := inferIntervalSeconds(ctx, client, queryCfg, sel, dur, endTime)
-	if err != nil {
-		return GetMetricStatusResult{}, err
-	}
-
-	return GetMetricStatusResult{
+	status := GetMetricStatusResult{
 		Live:                    true,
 		SeriesCount:             int(math.Round(seriesCount)),
 		LastSampleAgeSeconds:    lastAge,
 		InferredIntervalSeconds: interval,
-		SuggestedWindow:         suggestWindow(lastAge, interval),
-	}, nil
+	}
+	if interval == nil {
+		status.SuggestedWindow = suggestWindow(lastAge, 0)
+		status.Note = fmt.Sprintf("Too few samples in the last %s to infer cadence, so inferred_interval_seconds is null; widen `window_minutes` to cover several emissions.", dur)
+	} else {
+		status.SuggestedWindow = suggestWindow(lastAge, *interval)
+	}
+	return status, nil
 }
 
 func metricSelector(metric string) string {
@@ -162,12 +206,16 @@ func queryInstantValues(ctx context.Context, client *http.Client, cfg models.Con
 	return out, nil
 }
 
-func inferIntervalSeconds(ctx context.Context, client *http.Client, cfg models.Config, sel, dur string, endTime int64) (float64, error) {
+func inferIntervalSeconds(ctx context.Context, client *http.Client, cfg models.Config, sel, dur string, endTime int64) (*float64, error) {
 	vals, err := queryInstantValues(ctx, client, cfg, fmt.Sprintf("scrape_interval(%s[%s])", sel, dur), endTime)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return medianFloat(vals), nil
+	median := medianFloat(vals)
+	if median <= 0 {
+		return nil, nil
+	}
+	return &median, nil
 }
 
 func medianFloat(vals []float64) float64 {

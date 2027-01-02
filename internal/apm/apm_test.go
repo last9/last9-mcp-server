@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -26,10 +28,11 @@ func TestGetServicePerformanceDetails(t *testing.T) {
 	handler := NewServicePerformanceDetailsHandler(http.DefaultClient, *cfg)
 
 	args := ServicePerformanceDetailsArgs{
-		ServiceName:  "svc",
-		StartTimeISO: time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339),
-		EndTimeISO:   time.Now().UTC().Format(time.RFC3339),
-		Env:          "prod",
+		IncludeSeries: true,
+		ServiceName:   "svc",
+		StartTimeISO:  time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339),
+		EndTimeISO:    time.Now().UTC().Format(time.RFC3339),
+		Env:           "prod",
 	}
 
 	ctx := context.Background()
@@ -128,6 +131,15 @@ func TestServiceEnvironmentsArgs_UsesServiceName(t *testing.T) {
 	}
 }
 
+// limit keeps the busiest operations, so a latency ranking that passes it
+// silently drops slow, low-traffic operations.
+func TestServiceOperationsSummaryArgs_LimitSchemaSteersLatencyAway(t *testing.T) {
+	field, _ := reflect.TypeOf(ServiceOperationsSummaryArgs{}).FieldByName("Limit")
+	if want := "omit for latency/p95"; !strings.Contains(field.Tag.Get("jsonschema"), want) {
+		t.Fatalf("limit schema must contain %q, got %q", want, field.Tag.Get("jsonschema"))
+	}
+}
+
 func TestNewServiceEnvironmentsHandler(t *testing.T) {
 	cfg := utils.SetupTestConfigOrSkip(t)
 
@@ -148,52 +160,6 @@ func TestNewServiceEnvironmentsHandler(t *testing.T) {
 	text := utils.GetTextContent(t, result)
 
 	var details []string
-	if err := json.Unmarshal([]byte(text), &details); err != nil {
-		t.Fatalf("failed to unmarshal response: %v", err)
-	}
-}
-
-func TestPromqlInstantQueryHandler(t *testing.T) {
-	cfg := utils.SetupTestConfigOrSkip(t)
-
-	handler := NewPromqlInstantQueryHandler(http.DefaultClient, *cfg)
-
-	args := PromqlInstantQueryArgs{
-		Query:   "sum_over_time(trace_call_graph_count{}[1h])",
-		TimeISO: time.Now().UTC().Format(time.RFC3339),
-	}
-
-	ctx := context.Background()
-	req := &mcp.CallToolRequest{}
-	result, _, err := handler(ctx, req, args)
-	if err != nil {
-		t.Fatalf("handler returned error: %v", err)
-	}
-
-	_ = utils.GetTextContent(t, result)
-}
-
-func TestPromqlRangeQueryHandler(t *testing.T) {
-	cfg := utils.SetupTestConfigOrSkip(t)
-
-	handler := NewPromqlRangeQueryHandler(http.DefaultClient, *cfg)
-
-	args := PromqlRangeQueryArgs{
-		Query:        "sum(rate(http_request_duration_seconds_count[1m]))",
-		StartTimeISO: time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339),
-		EndTimeISO:   time.Now().UTC().Format(time.RFC3339),
-	}
-
-	ctx := context.Background()
-	req := &mcp.CallToolRequest{}
-	result, _, err := handler(ctx, req, args)
-	if err != nil {
-		t.Fatalf("handler returned error: %v", err)
-	}
-
-	text := utils.GetTextContent(t, result)
-
-	var details []TimeSeries
 	if err := json.Unmarshal([]byte(text), &details); err != nil {
 		t.Fatalf("failed to unmarshal response: %v", err)
 	}
@@ -234,240 +200,6 @@ func TestResolveTimeRange_Precedence(t *testing.T) {
 	}
 	if end != 1750697100 {
 		t.Fatalf("start-only end = %d, want %d", end, int64(1750697100))
-	}
-}
-
-func TestResolveInstantQueryTime(t *testing.T) {
-	timeParam, err := resolveInstantQueryTime("2025-06-23T16:00:00Z", 30)
-	if err != nil {
-		t.Fatalf("resolveInstantQueryTime() returned error: %v", err)
-	}
-	if timeParam != 1750694400 {
-		t.Fatalf("timeParam = %d, want %d", timeParam, int64(1750694400))
-	}
-
-	timeParam, err = resolveInstantQueryTime("", 30)
-	if err != nil {
-		t.Fatalf("resolveInstantQueryTime() lookback returned error: %v", err)
-	}
-	expected := time.Now().UTC().Add(-30 * time.Minute).Unix()
-	if timeParam < expected-5 || timeParam > expected+5 {
-		t.Fatalf("lookback timeParam = %d, expected near %d", timeParam, expected)
-	}
-}
-
-func TestPromqlRangeHandler_UsesLookbackAndExplicitPrecedence(t *testing.T) {
-	type capturedReq struct {
-		Timestamp int64 `json:"timestamp"`
-		Window    int64 `json:"window"`
-	}
-
-	var captured []capturedReq
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.Path, "/prom_query") {
-			t.Fatalf("expected prom_query endpoint, got %s", r.URL.Path)
-		}
-
-		body, _ := io.ReadAll(r.Body)
-		var reqPayload capturedReq
-		_ = json.Unmarshal(body, &reqPayload)
-		captured = append(captured, reqPayload)
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[]`))
-	}))
-	defer server.Close()
-
-	cfg := models.Config{
-		APIBaseURL: server.URL,
-		Region:     "us-east-1",
-	}
-	cfg.TokenManager = &auth.TokenManager{
-		AccessToken: "mock-access-token",
-		ExpiresAt:   time.Now().Add(365 * 24 * time.Hour),
-	}
-
-	handler := NewPromqlRangeQueryHandler(server.Client(), cfg)
-
-	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
-		Query:           "sum(rate(http_request_duration_seconds_count[1m]))",
-		LookbackMinutes: 30,
-	})
-	if err != nil {
-		t.Fatalf("handler returned error for lookback mode: %v", err)
-	}
-
-	if len(captured) != 1 {
-		t.Fatalf("expected 1 captured request, got %d", len(captured))
-	}
-	if captured[0].Window != 1800 {
-		t.Fatalf("window = %d, want %d", captured[0].Window, int64(1800))
-	}
-
-	_, _, err = handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
-		Query:           "sum(rate(http_request_duration_seconds_count[1m]))",
-		StartTimeISO:    "2025-06-23T16:00:00Z",
-		EndTimeISO:      "2025-06-23T16:10:00Z",
-		LookbackMinutes: 30,
-	})
-	if err != nil {
-		t.Fatalf("handler returned error for explicit mode: %v", err)
-	}
-
-	if len(captured) != 2 {
-		t.Fatalf("expected 2 captured requests, got %d", len(captured))
-	}
-	if captured[1].Window != 600 {
-		t.Fatalf("window with explicit timestamps = %d, want %d", captured[1].Window, int64(600))
-	}
-}
-
-func TestPromqlLabelValuesHandler_UsesLookbackAndExplicitPrecedence(t *testing.T) {
-	type capturedReq struct {
-		Label     string   `json:"label"`
-		Matches   []string `json:"matches"`
-		Timestamp int64    `json:"timestamp"`
-		Window    int64    `json:"window"`
-	}
-
-	var captured []capturedReq
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.Path, "/prom_label_values") {
-			t.Fatalf("expected prom_label_values endpoint, got %s", r.URL.Path)
-		}
-
-		body, _ := io.ReadAll(r.Body)
-		var reqPayload capturedReq
-		_ = json.Unmarshal(body, &reqPayload)
-		captured = append(captured, reqPayload)
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`["bucket-a"]`))
-	}))
-	defer server.Close()
-
-	cfg := models.Config{
-		APIBaseURL: server.URL,
-		Region:     "us-east-1",
-	}
-	cfg.TokenManager = &auth.TokenManager{
-		AccessToken: "mock-access-token",
-		ExpiresAt:   time.Now().Add(365 * 24 * time.Hour),
-	}
-
-	handler := NewPromqlLabelValuesHandler(server.Client(), cfg)
-
-	// Default omitted lookback must stay 60 minutes (no regression).
-	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlLabelValuesArgs{
-		MatchQuery: `aws_s3_bucketsizebytes{Namespace="AWS/S3"}`,
-		Label:      "BucketName",
-	})
-	if err != nil {
-		t.Fatalf("handler returned error for default lookback: %v", err)
-	}
-	if len(captured) != 1 {
-		t.Fatalf("expected 1 captured request, got %d", len(captured))
-	}
-	if captured[0].Window != 3600 {
-		t.Fatalf("default window = %d, want %d", captured[0].Window, int64(3600))
-	}
-	if captured[0].Label != "BucketName" {
-		t.Fatalf("label = %q, want BucketName", captured[0].Label)
-	}
-
-	// Wide lookback (4d) must widen the upstream window so daily/sparse series can surface.
-	_, _, err = handler(context.Background(), &mcp.CallToolRequest{}, PromqlLabelValuesArgs{
-		MatchQuery:      `aws_s3_bucketsizebytes{Namespace="AWS/S3"}`,
-		Label:           "BucketName",
-		LookbackMinutes: 5760,
-	})
-	if err != nil {
-		t.Fatalf("handler returned error for 4d lookback: %v", err)
-	}
-	if len(captured) != 2 {
-		t.Fatalf("expected 2 captured requests, got %d", len(captured))
-	}
-	if captured[1].Window != 5760*60 {
-		t.Fatalf("4d window = %d, want %d", captured[1].Window, int64(5760*60))
-	}
-
-	// Explicit ISO bounds override lookback_minutes.
-	_, _, err = handler(context.Background(), &mcp.CallToolRequest{}, PromqlLabelValuesArgs{
-		MatchQuery:      `aws_s3_bucketsizebytes{Namespace="AWS/S3"}`,
-		Label:           "BucketName",
-		StartTimeISO:    "2025-06-23T16:00:00Z",
-		EndTimeISO:      "2025-06-23T16:10:00Z",
-		LookbackMinutes: 5760,
-	})
-	if err != nil {
-		t.Fatalf("handler returned error for explicit mode: %v", err)
-	}
-	if len(captured) != 3 {
-		t.Fatalf("expected 3 captured requests, got %d", len(captured))
-	}
-	if captured[2].Window != 600 {
-		t.Fatalf("window with explicit timestamps = %d, want %d", captured[2].Window, int64(600))
-	}
-	if captured[2].Timestamp != time.Date(2025, 6, 23, 16, 10, 0, 0, time.UTC).Unix() {
-		t.Fatalf("timestamp = %d, want end unix", captured[2].Timestamp)
-	}
-}
-
-// Integration test for prometheus_labels tool
-func TestPromqlLabelsHandler_Integration(t *testing.T) {
-	cfg := utils.SetupTestConfigOrSkip(t)
-
-	handler := NewPromqlLabelsHandler(http.DefaultClient, *cfg)
-
-	args := PromqlLabelsArgs{
-		MatchQuery: "up",
-	}
-
-	ctx := context.Background()
-	req := &mcp.CallToolRequest{}
-	result, _, err := handler(ctx, req, args)
-
-	if utils.CheckAPIError(t, err) {
-		return
-	}
-
-	text := utils.GetTextContent(t, result)
-
-	var labels []string
-	if err := json.Unmarshal([]byte(text), &labels); err != nil {
-		t.Logf("Integration test successful. Response is formatted text (not JSON)")
-	} else {
-		t.Logf("Integration test successful: found %d label(s)", len(labels))
-	}
-}
-
-func TestPromqlLabelValuesHandler_Integration(t *testing.T) {
-	cfg := utils.SetupTestConfigOrSkip(t)
-
-	handler := NewPromqlLabelValuesHandler(http.DefaultClient, *cfg)
-
-	args := PromqlLabelValuesArgs{
-		MatchQuery:   "up",
-		Label:        "job",
-		StartTimeISO: time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339),
-		EndTimeISO:   time.Now().UTC().Format(time.RFC3339),
-	}
-
-	ctx := context.Background()
-	req := &mcp.CallToolRequest{}
-	result, _, err := handler(ctx, req, args)
-
-	if utils.CheckAPIError(t, err) {
-		return
-	}
-
-	text := utils.GetTextContent(t, result)
-
-	var labelValues []string
-	if err := json.Unmarshal([]byte(text), &labelValues); err != nil {
-		t.Logf("Integration test successful. Response is formatted text (not JSON)")
-	} else {
-		t.Logf("Integration test successful: found %d label value(s) for label '%s'", len(labelValues), args.Label)
 	}
 }
 
@@ -528,134 +260,6 @@ func TestResolveDatasourceCfg(t *testing.T) {
 		_, _ = resolveDatasourceCfg(cfg, "staging")
 		if cfg.PrometheusReadURL != "https://default.example.com/prom" {
 			t.Error("original cfg was mutated by resolveDatasourceCfg")
-		}
-	})
-}
-
-func TestPromqlRangeHandler_DatasourceOverride(t *testing.T) {
-	type capturedReq struct {
-		ReadURL  string `json:"read_url"`
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-
-	var (
-		captured capturedReq
-		hitCount int32
-	)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&hitCount, 1)
-		body, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(body, &captured)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[]`))
-	}))
-	defer server.Close()
-
-	cfg := models.Config{
-		APIBaseURL:         server.URL,
-		PrometheusReadURL:  "https://default.example.com/prom",
-		PrometheusUsername: "default-user",
-		PrometheusPassword: "default-pass",
-		Datasources: []models.DatasourceInfo{
-			{Name: "staging", ReadURL: "https://staging.example.com/prom", Username: "staging-user", Password: "staging-pass", Region: "us-east-1"},
-		},
-	}
-	cfg.TokenManager = &auth.TokenManager{
-		AccessToken: "mock-token",
-		ExpiresAt:   time.Now().Add(time.Hour),
-	}
-
-	handler := NewPromqlRangeQueryHandler(server.Client(), cfg)
-
-	// No datasource — default credentials should reach the server
-	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
-		Query: "up", LookbackMinutes: 5,
-	})
-	if err != nil {
-		t.Fatalf("handler error (default): %v", err)
-	}
-	if captured.ReadURL != "https://default.example.com/prom" {
-		t.Errorf("default: read_url = %q, want default URL", captured.ReadURL)
-	}
-
-	// With datasource override — staging credentials should reach the server
-	_, _, err = handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
-		Query: "up", LookbackMinutes: 5, Datasource: "staging",
-	})
-	if err != nil {
-		t.Fatalf("handler error (staging): %v", err)
-	}
-	if captured.ReadURL != "https://staging.example.com/prom" {
-		t.Errorf("staging: read_url = %q, want staging URL", captured.ReadURL)
-	}
-	if captured.Username != "staging-user" {
-		t.Errorf("staging: username = %q, want staging-user", captured.Username)
-	}
-	if captured.Password != "staging-pass" {
-		t.Errorf("staging: password = %q, want staging-pass", captured.Password)
-	}
-
-	// Unknown datasource — handler must return error before hitting the server
-	beforeUnknown := atomic.LoadInt32(&hitCount)
-	_, _, err = handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
-		Query: "up", LookbackMinutes: 5, Datasource: "nonexistent",
-	})
-	if err == nil {
-		t.Fatal("expected error for unknown datasource, got nil")
-	}
-	if after := atomic.LoadInt32(&hitCount); after != beforeUnknown {
-		t.Fatalf("unknown datasource: server was contacted %d time(s), want 0", after-beforeUnknown)
-	}
-}
-
-func TestNewListDatasourcesHandler(t *testing.T) {
-	t.Run("returns all datasources with correct is_default flags", func(t *testing.T) {
-		cfg := models.Config{
-			Datasources: []models.DatasourceInfo{
-				{Name: "prod", IsDefault: true},
-				{Name: "staging", IsDefault: false},
-			},
-		}
-
-		handler := NewListDatasourcesHandler(cfg)
-		result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ListDatasourcesArgs{})
-		if err != nil {
-			t.Fatalf("handler returned error: %v", err)
-		}
-
-		textContent, ok := result.Content[0].(*mcp.TextContent)
-		if !ok {
-			t.Fatal("expected TextContent")
-		}
-
-		var views []struct {
-			Name      string `json:"name"`
-			IsDefault bool   `json:"is_default"`
-		}
-		if err := json.Unmarshal([]byte(textContent.Text), &views); err != nil {
-			t.Fatalf("failed to unmarshal response: %v", err)
-		}
-		if len(views) != 2 {
-			t.Fatalf("expected 2 datasources, got %d", len(views))
-		}
-		if views[0].Name != "prod" || !views[0].IsDefault {
-			t.Errorf("first entry: name=%q is_default=%v, want prod/true", views[0].Name, views[0].IsDefault)
-		}
-		if views[1].Name != "staging" || views[1].IsDefault {
-			t.Errorf("second entry: name=%q is_default=%v, want staging/false", views[1].Name, views[1].IsDefault)
-		}
-	})
-
-	t.Run("empty datasources list returns empty JSON array", func(t *testing.T) {
-		handler := NewListDatasourcesHandler(models.Config{})
-		result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ListDatasourcesArgs{})
-		if err != nil {
-			t.Fatalf("handler returned error: %v", err)
-		}
-		textContent := result.Content[0].(*mcp.TextContent)
-		if textContent.Text != "[]" {
-			t.Errorf("empty list text = %q, want []", textContent.Text)
 		}
 	})
 }
@@ -729,73 +333,6 @@ func TestServiceEnvironmentsHandler_FilterUsesServiceName(t *testing.T) {
 	}
 }
 
-func TestPromqlRangeQueryRelays400AndDrains502(t *testing.T) {
-	cases := []struct {
-		name       string
-		status     int
-		body       string
-		wantSubstr string
-		forbid     string
-	}{
-		{
-			name:       "400 includes parse body",
-			status:     http.StatusBadRequest,
-			body:       `{"error":"parse error: unexpected identifier \"foo\""}`,
-			wantSubstr: "parse error",
-		},
-		{
-			name:       "422 too many samples gives actionable metrics error",
-			status:     http.StatusUnprocessableEntity,
-			body:       `{"error":"Too many samples queried. Please try selecting a smaller time range."}`,
-			wantSubstr: "METRICS_QUERY_TOO_MANY_SAMPLES",
-			forbid:     "Upstream response",
-		},
-		{
-			name:       "502 omits body",
-			status:     http.StatusBadGateway,
-			body:       `{"error":"gateway SECRET"}`,
-			wantSubstr: "HTTP 502",
-			forbid:     "SECRET",
-		},
-	}
-	for _, tt := range cases {
-		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(tt.body))
-			}))
-			t.Cleanup(server.Close)
-
-			cfg := models.Config{
-				APIBaseURL: server.URL,
-				Region:     "us-east-1",
-				TokenManager: &auth.TokenManager{
-					AccessToken: "test-token",
-					ExpiresAt:   time.Now().Add(24 * time.Hour),
-				},
-			}
-			handler := NewPromqlRangeQueryHandler(server.Client(), cfg)
-			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
-				Query:           "up",
-				LookbackMinutes: 5,
-			})
-			if err != nil {
-				t.Fatalf("handler returned Go error %v; want IsError result", err)
-			}
-			if result == nil || !result.IsError {
-				t.Fatal("expected IsError result")
-			}
-			text := result.Content[0].(*mcp.TextContent).Text
-			if !strings.Contains(text, tt.wantSubstr) {
-				t.Fatalf("error %q missing %q", text, tt.wantSubstr)
-			}
-			if tt.forbid != "" && strings.Contains(text, tt.forbid) {
-				t.Fatalf("error leaked %q: %s", tt.forbid, text)
-			}
-		})
-	}
-}
-
 // A single-chunk (<=35 day) window never gets chunked, so a non-2xx
 // sub-query response matches the pre-chunking behavior exactly: it stays
 // soft, recorded in partial_errors (with no chunk-bounds prefix, since
@@ -833,6 +370,7 @@ func TestServicePerformanceDetailsPromFailureSoftOnSingleChunkWindow(t *testing.
 	}
 	handler := NewServicePerformanceDetailsHandler(server.Client(), cfg)
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ServicePerformanceDetailsArgs{
+		IncludeSeries:   true,
 		ServiceName:     "checkout",
 		Env:             "prod",
 		LookbackMinutes: 15,
@@ -876,10 +414,11 @@ func TestServicePerformanceDetailsPromFailureSoftOnSingleChunkWindow(t *testing.
 // failure on the single-chunk path still hard-aborts the whole call,
 // matching the pre-chunking behavior exactly.
 func TestServicePerformanceDetailsReadParseFailureHardAbortsSingleChunkWindow(t *testing.T) {
-	var n atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		if n.Add(1) == 1 {
+		// Only range queries fail: the pooled sub-queries arrive in any order,
+		// so every hard error the handler can pick must be a parse failure.
+		if strings.HasSuffix(r.URL.Path, constants.EndpointPromQueryInstant) {
 			_, _ = io.WriteString(w, `[]`)
 			return
 		}
@@ -899,6 +438,7 @@ func TestServicePerformanceDetailsReadParseFailureHardAbortsSingleChunkWindow(t 
 	}
 	handler := NewServicePerformanceDetailsHandler(server.Client(), cfg)
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ServicePerformanceDetailsArgs{
+		IncludeSeries:   true,
 		ServiceName:     "checkout",
 		Env:             "prod",
 		LookbackMinutes: 15,
@@ -1150,5 +690,33 @@ func TestServiceOperationsSummary_EmptyBackendsYieldsNoOperations(t *testing.T) 
 	}
 	if resp.Env != "prod" {
 		t.Errorf("Env = %q, want prod", resp.Env)
+	}
+}
+
+// The general client query filters only on span kind, so it also returns
+// database spans; those must keep their database identity and link.
+func TestServiceOperationsSummary_GeneralClientKeepsDatabaseIdentity(t *testing.T) {
+	row := opsSumRows(opsSumRow(map[string]string{
+		"span_name": "SELECT", "span_kind": "SPAN_KIND_CLIENT",
+		"db_system": "postgresql", "net_peer_name": "db.example",
+	}, "10"))
+	got := callOpsSummaryHandler(t, map[string]string{
+		"db_throughput": row, "http_throughput": row,
+	}, "prod")
+	if len(got.Operations) != 2 {
+		t.Fatalf("expected the database and general client items, got %+v", got.Operations)
+	}
+	for _, op := range got.Operations {
+		if op.OperationType != "database" || op.DBSystem != "postgresql" {
+			t.Errorf("SELECT type = %q, db_system = %q, want database/postgresql", op.OperationType, op.DBSystem)
+		}
+		u, err := url.Parse(op.URL)
+		if err != nil {
+			t.Fatalf("parse url %q: %v", op.URL, err)
+		}
+		q := u.Query()
+		if q.Get("operation_type") != "database" || q.Get("operation_value") != "postgresql" {
+			t.Errorf("SELECT url %q must carry operation_type=database and operation_value=postgresql", op.URL)
+		}
 	}
 }

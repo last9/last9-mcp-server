@@ -24,7 +24,7 @@ func TestListFoldersHandler(t *testing.T) {
 	}
 	text := result.Content[0].(*mcp.TextContent).Text
 
-	if !strings.Contains(text, `"uid": "fld1"`) || !strings.Contains(text, "Payments") {
+	if !strings.Contains(text, `"uid":"fld1"`) || !strings.Contains(text, "Payments") {
 		t.Fatalf("folders result = %s", text)
 	}
 	if gotPath != "/api/folders" {

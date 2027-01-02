@@ -1,0 +1,22 @@
+{
+  "name": "last9",
+  "version": "0.1.0",
+  "description": "Investigate production errors, latency, and deployments using Last9 logs, metrics, and traces.",
+  "author": {
+    "name": "Last9",
+    "url": "https://last9.io"
+  },
+  "homepage": "https://last9.io/mcp/",
+  "repository": "https://github.com/last9/last9-mcp-server",
+  "privacyPolicyUrl": "https://last9.io/privacy/",
+  "supportUrl": "https://github.com/last9/last9-mcp-server/issues",
+  "termsOfServiceUrl": "https://last9.io/terms/",
+  "license": "Apache-2.0",
+  "keywords": ["observability", "debugging", "incident-response", "logs", "metrics", "traces"],
+  "mcpServers": {
+    "last9": {
+      "type": "http",
+      "url": "https://app.last9.io/api/mcp"
+    }
+  }
+}

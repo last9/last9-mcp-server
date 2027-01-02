@@ -144,6 +144,10 @@ func stageHasTimeslice(stage map[string]any) bool {
 	if groupby == nil {
 		groupby = stage["group_by"]
 	}
+	if byAlias, ok := groupby.(map[string]any); ok {
+		_, sliced := byAlias[timesliceGroupbyCol]
+		return sliced
+	}
 	for _, col := range asAnySlice(groupby) {
 		var name string
 		switch c := col.(type) {

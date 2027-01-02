@@ -44,8 +44,6 @@ const (
 	EndpointNotificationSettings = "/notification_settings"
 	// EndpointSuggest returns fuzzy entity-name suggestions for the did_you_mean tool.
 	EndpointSuggest = "/suggest"
-	// EndpointServiceProfile derives per-service telemetry shape (POST body mirrors /suggest + region).
-	EndpointServiceProfile = "/service_profile"
 
 	// Dashboard API endpoints (v4)
 	EndpointDashboards            = "/dashboards"
@@ -56,9 +54,25 @@ const (
 	// DefaultHTTPTimeout is the fixed timeout used for outbound API calls and HTTP server read/write operations.
 	DefaultHTTPTimeout = 3 * time.Minute
 
+	// LogToolTimeoutBudget leaves the caller time to receive the tool result.
+	LogToolTimeoutBudget = 55 * time.Second
+
 	// PerChunkHTTPTimeout bounds a single chunked upstream call so one slow
 	// chunk can't stall the whole tool invocation.
-	PerChunkHTTPTimeout = 30 * time.Second
+	PerChunkHTTPTimeout = LogSearchTimeout - 20*time.Second
+
+	// ToolCallTimeout is the overall deadline of one tool call, across every
+	// upstream request it makes (chunks, probes, follow-ups).
+	ToolCallTimeout = DefaultHTTPTimeout
+
+	// HTTPWriteTimeout starts when request headers are read, so it must outlive
+	// ToolCallTimeout for the server to write the deadline error response.
+	HTTPWriteTimeout = ToolCallTimeout + 15*time.Second
+
+	// LogSearchTimeout bounds one server-side log search. Well under
+	// LogToolTimeoutBudget so a slow body search fails fast with narrowing advice
+	// instead of holding the agent for the full client timeout.
+	LogSearchTimeout = LogToolTimeoutBudget - 5*time.Second
 )
 
 // HTTP Headers
@@ -66,6 +80,7 @@ const (
 	HeaderAccept          = "Accept"
 	HeaderContentType     = "Content-Type"
 	HeaderXLast9APIToken  = "X-LAST9-API-TOKEN"
+	HeaderXLast9Deadline  = "X-Last9-Deadline-Ms"
 	HeaderUserAgent       = "User-Agent"
 	HeaderContentTypeJSON = "application/json"
 	HeaderAcceptJSON      = "application/json"
