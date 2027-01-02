@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,8 +20,8 @@ const defaultDescriptionBudget = 2500
 
 const (
 	defaultServedSizeBudget     = 5600
-	catalogSubtotalSizeBudget   = 184800
-	serializedCatalogSizeBudget = 222900
+	catalogSubtotalSizeBudget   = 186800
+	serializedCatalogSizeBudget = 225200
 )
 
 // descriptionBudgetOverrides lists the tools allowed past the default, each
@@ -28,9 +29,10 @@ const (
 // the PR that grows the description, and say why. These and servedSizeBudgets
 // are the only description size budgets; add none elsewhere.
 var descriptionBudgetOverrides = map[string]int{
-	"get_logs":         3926,
-	"get_service_logs": 2742,
-	"get_traces":       3156,
+	"analyze_change_impact": 2897,
+	"get_logs":              3926,
+	"get_service_logs":      2742,
+	"get_traces":            3156,
 }
 
 // servedSizeBudgets allow exceptional definitions above the catalog default.
@@ -346,6 +348,72 @@ func TestGetAlertsServedSchemaLimitsStateValues(t *testing.T) {
 		got, ok := state["enum"].([]any)
 		if want := []any{"firing", "normal"}; !ok || !slices.Equal(got, want) {
 			t.Fatalf("state enum = %v, want %v", got, want)
+		}
+		return
+	}
+	t.Fatal("get_alerts is not served")
+}
+
+// The ID fields are *string so the handler can reject an explicit "", but the
+// served type stays "string": inference's ["null","string"] costs tokens and
+// invites null, which the handler would read as an omitted ID.
+func TestProfileTraceScopeServedAsString(t *testing.T) {
+	tools, _ := servedSurface(t)
+	want := map[string]bool{"get_flamegraph": true, "get_top_functions": true, "get_profile_summary": true}
+	for _, tool := range tools {
+		if !want[tool.Name] {
+			continue
+		}
+		delete(want, tool.Name)
+		schema, _ := schemaAsAny(tool.InputSchema).(map[string]any)
+		properties, _ := schema["properties"].(map[string]any)
+		for _, arg := range []string{"trace_id", "span_id"} {
+			prop, _ := properties[arg].(map[string]any)
+			if prop["type"] != "string" {
+				t.Errorf("%s.%s type = %#v, want \"string\"", tool.Name, arg, prop["type"])
+			}
+		}
+	}
+	for name := range want {
+		t.Errorf("%s is not served", name)
+	}
+}
+
+func TestGetAlertsOutputSchemaBoundsClaimMetadata(t *testing.T) {
+	tools, _ := servedSurface(t)
+	for _, tool := range tools {
+		if tool.Name != "get_alerts" {
+			continue
+		}
+		schema := schemaAsMap(t, tool.OutputSchema)
+		rule := schema["properties"].(map[string]any)["alert_rules"].(map[string]any)["items"].(map[string]any)
+		instances := rule["properties"].(map[string]any)["alerts"].(map[string]any)["items"].(map[string]any)
+		for name, claim := range map[string]any{
+			"claim summary":  rule["properties"].(map[string]any)["claim_summary"],
+			"instance claim": instances["properties"].(map[string]any)["claim"],
+		} {
+			if got, want := claim, map[string]any{"type": []any{"object", "null"}}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("get_alerts %s schema = %#v, want opaque nullable object", name, got)
+			}
+		}
+
+		// The rule-level claim shipped typed before scoped claims; clients
+		// validating against it must keep every published field and requirement.
+		claim := rule["properties"].(map[string]any)["claim"].(map[string]any)
+		if got, want := claim["type"], []any{"null", "object"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("get_alerts rule claim type = %#v, want %#v", got, want)
+		}
+		properties, _ := claim["properties"].(map[string]any)
+		for _, field := range []string{"owner_user_id", "owner_name", "owner_email", "claimed_by_user_id", "claimed_at", "muted_until"} {
+			if _, ok := properties[field]; !ok {
+				t.Errorf("get_alerts rule claim lost published field %q", field)
+			}
+		}
+		required, _ := claim["required"].([]any)
+		for _, field := range []string{"owner_user_id", "claimed_by_user_id", "claimed_at", "muted_until"} {
+			if !slices.Contains(required, any(field)) {
+				t.Errorf("get_alerts rule claim no longer requires %q", field)
+			}
 		}
 		return
 	}

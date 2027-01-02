@@ -10,7 +10,7 @@ Workflow: diagnose an elevated error rate in <service> (env "<env>") over <time>
 Steps:
 0. Call get_service_profile(service_name=<service>). Use the result for all routing below — do not re-derive telemetry shape via PromQL or attribute probing.
 1. Call get_service_performance_details (service_name=<service>, env=<env>) over <time> to confirm the error-rate rise and find the failing operation.
-2. Call get_change_events (service_name=<service>) over <time>; if a change precedes the errors, call analyze_change_impact with that event as change_event: `no significant change` rules the change out, so move on; `insufficient data` does not, so keep the change a suspect.
+2. Call get_change_events (service_name=<service>) over <time>; if a change precedes the errors, call analyze_change_impact with that event as change_event: `no significant change` rules the change out, so move on; `possible change` and `insufficient data` do not, so keep the change a suspect.
 3. Call get_exceptions for <service> to identify the dominant aggregate exception type. Its rows are not trace samples and do not provide exact exception time bounds.
 4. If telemetry.traces != "absent", call get_service_traces for representative failing traces of that operation; otherwise skip trace tools.
 5. If telemetry.logs != "absent", ALWAYS make both calls below over <time>, in order, before any get_logs or get_service_logs call — never skip them even when exceptions, traces, or metrics already explain the errors.
