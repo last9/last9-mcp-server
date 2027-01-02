@@ -147,7 +147,6 @@ internal/telemetry/logs/logs.go	9	// Known over-fetch: each chunk asks the upstr
 internal/telemetry/logs/logs.go	4	// partialErr carries chunk context (e.g. "chunk 3/6 failed: ...") and
 internal/telemetry/logs/logs.go	4	// fetchViaLogSearchAPI answers the whole search in one call, letting the API
 internal/telemetry/logs/logs.go	4	// shouldChunkGetLogsQuery returns false for pipelines containing an
-internal/telemetry/logs/query_sanitize.go	6	// Normalize map-form {"$not": {…}} to the documented single-element
 internal/telemetry/logs/query_sanitize_not_normalize_test.go	8	// TestSanitizeNormalizesMapFormNotForBodyHeuristics guards the boundary
 internal/telemetry/logs/query_sanitize_not_normalize_test.go	5	// TestSanitizedMapFormNotReachesCountSanity exercises the full
 internal/telemetry/logs/query_sanitize_not_normalize_test.go	4	// Prometheus baseline server: returns a nonzero service volume so the zero
