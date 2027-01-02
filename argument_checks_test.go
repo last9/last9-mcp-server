@@ -331,6 +331,79 @@ func TestGetTracesResponseModeExplainsNeutralRecoveryBeforeSchemaValidation(t *t
 	}
 }
 
+// The served schema's per-stage oneOf rejects a malformed stage with an error that
+// names no stage, key or fix; the pipeline sanitizer's diagnostic must win.
+func TestGetTracesMalformedStageGetsStageHintBeforeSchemaValidation(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamCalls.Add(1)
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	t.Cleanup(api.Close)
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	session := connectTestSession(t, cfg, api.Client())
+	filter := `{"type":"filter","query":{"$eq":["ServiceName","checkout"]}}`
+	for _, tc := range []struct {
+		name  string
+		stage string
+		want  []string
+	}{
+		{
+			name:  "window_aggregate with aggregates",
+			stage: `{"type":"window_aggregate","aggregates":[{"function":{"$count":[]},"as":"n"}],"window":["5","minutes"]}`,
+			want:  []string{"tracejson_query[1]", `window_aggregate accepts only {"type":"window_aggregate","function":{...},"as":"...","window":["N","minutes"]}`},
+		},
+		{
+			name:  "window_aggregate without window",
+			stage: `{"type":"window_aggregate","function":{"$count":[]},"as":"n"}`,
+			want:  []string{"tracejson_query[1]", `window_aggregate requires "function", "as", and "window"`},
+		},
+		{
+			name:  "aggregate entry with alias",
+			stage: `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"alias":"n"}]}`,
+			want:  []string{"tracejson_query[1].aggregates[0]", `use "as" instead`},
+		},
+		{
+			name:  "aggregate function as string",
+			stage: `{"type":"aggregate","aggregates":[{"function":"count","as":"n"}]}`,
+			want:  []string{"tracejson_query[1].aggregates[0]", `"function" must be an object`, `{"$count": []}`},
+		},
+		{
+			name:  "unknown stage type",
+			stage: `{"type":"sort","by":"Duration"}`,
+			want:  []string{"tracejson_query[1]", `unknown trace pipeline stage type "sort"`},
+		},
+		{
+			name:  "filter without query",
+			stage: `{"type":"filter"}`,
+			want:  []string{`tracejson_query[1] (type "filter")`, `"query"`, `requires "type", "query"`},
+		},
+		{
+			name:  "aggregate entry without as",
+			stage: `{"type":"aggregate","aggregates":[{"function":{"$count":[]}}]}`,
+			want:  []string{`tracejson_query[1] (type "aggregate")`, "/properties/aggregates/items", `missing properties: ["as"]`},
+		},
+		{
+			name:  "parse with unknown parser",
+			stage: `{"type":"parse","parser":"xml"}`,
+			want:  []string{`tracejson_query[1] (type "parse")`, "/parser", "xml"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := callRegisteredTool(t, session, &mcp.CallToolParams{
+				Name:      "get_traces",
+				Arguments: json.RawMessage(`{"tracejson_query":[` + filter + `,` + tc.stage + `],"lookback_minutes":15}`),
+			})
+			assertToolError(t, result, toolErrorExpectation{contains: tc.want, absent: []string{"oneOf", "anonymous schema"}})
+		})
+	}
+	if got := upstreamCalls.Load(); got != 0 {
+		t.Errorf("upstream calls = %d, want 0", got)
+	}
+}
+
 func TestDashboardWritesNameEveryWrongFieldBeforeSchemaValidation(t *testing.T) {
 	session := newInMemoryClientSession(t)
 	for tool, args := range map[string]string{
@@ -768,4 +841,61 @@ func TestServiceSummaryRefusesDifferentServiceArguments(t *testing.T) {
 	if want := `{"service_name":"example-checkout"}`; err != nil || string(got) != want {
 		t.Errorf("matching service arguments = %s, %v; want %s", got, err, want)
 	}
+}
+
+func TestLogDiscoveryRejectsLogJSONQueryWithHint(t *testing.T) {
+	session := newInMemoryClientSession(t)
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name:      "get_log_attributes_for_pipeline",
+		Arguments: json.RawMessage(`{"logjson_query":[{"type":"filter","query":{"$eq":["ServiceName","example"]}}]}`),
+	})
+	assertToolError(t, result, toolErrorExpectation{
+		contains: []string{`unexpected additional properties ["logjson_query"]`, "Use pipeline for the filter stages that scope attribute discovery."},
+	})
+}
+
+func TestPromqlRangeQueryAcceptsStepSecondsAlias(t *testing.T) {
+	got, err := preparePromqlRangeArguments(json.RawMessage(`{"query":"up","step_seconds":60}`))
+	if err != nil {
+		t.Fatalf("preparePromqlRangeArguments returned error: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(got, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["step"] != float64(60) {
+		t.Fatalf("step = %v, want 60", fields["step"])
+	}
+	if _, ok := fields["step_seconds"]; ok {
+		t.Fatalf("step_seconds was not removed: %v", fields)
+	}
+
+	gotSame, err := preparePromqlRangeArguments(json.RawMessage(`{"query":"up","step":60,"step_seconds":60}`))
+	if err != nil {
+		t.Fatalf("matching step and step_seconds failed: %v", err)
+	}
+	var sameFields map[string]any
+	if err := json.Unmarshal(gotSame, &sameFields); err != nil {
+		t.Fatal(err)
+	}
+	if sameFields["step"] != float64(60) {
+		t.Fatalf("step = %v, want 60", sameFields["step"])
+	}
+
+	_, err = preparePromqlRangeArguments(json.RawMessage(`{"query":"up","step":30,"step_seconds":60}`))
+	if err == nil || !strings.Contains(err.Error(), `conflicting arguments "step_seconds" and "step"`) {
+		t.Fatalf("expected conflict error, got %v", err)
+	}
+}
+
+func TestPromqlLabelsMetricHint(t *testing.T) {
+	session := newInMemoryClientSession(t)
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name:      "prometheus_labels",
+		Arguments: json.RawMessage(`{"metric":"secret_metric_name"}`),
+	})
+	assertToolError(t, result, toolErrorExpectation{
+		contains: []string{`unexpected additional properties ["metric"]`, "Use match_query with a PromQL selector instead"},
+		absent:   []string{"secret_metric_name"},
+	})
 }

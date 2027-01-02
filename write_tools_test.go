@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,7 +77,7 @@ var writeToolFixtures = map[string]writeToolFixture{
 	},
 	"acknowledge_alert": {
 		args:  `{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}`,
-		reads: map[string]string{"/alerts/monitor": `{"alert_rules":[{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}]}`},
+		reads: map[string]string{"/alerts/monitor": `{"alert_rules":[{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static","state":"firing"}]}`},
 	},
 	"reassign_alert": {args: `{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static","owner_user_id":"user-1"}`},
 	"set_notification_timezone": {
@@ -210,10 +211,6 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 		}
 	}
 
-	// The production client with a short timeout, so a retrying transport would show.
-	client := *auth.GetHTTPClient()
-	client.Timeout = 300 * time.Millisecond
-
 	for _, name := range writes {
 		fixture, ok := writeToolFixtures[name]
 		if !ok {
@@ -240,8 +237,8 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 				}))
 				defer srv.Close()
 
-				session := connectTestSession(t, writeToolTestConfig(srv.URL), &client)
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				session := connectTestSession(t, writeToolTestConfig(srv.URL), shortWriteTimeoutClient(fixture))
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: json.RawMessage(fixture.args)})
 				if err != nil {
@@ -268,6 +265,46 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 			})
 		}
 	}
+}
+
+// shortWriteTimeoutClient caps only the write request, so a retrying transport shows well
+// inside the call's deadline. Reads keep the normal timeout: on a loaded CI runner a short
+// cap fails the lookup, or the write's connection, before the write reaches the server.
+func shortWriteTimeoutClient(fixture writeToolFixture) *http.Client {
+	client := *auth.GetHTTPClient()
+	client.Transport = writeTimeoutTransport{base: client.Transport, fixture: fixture, timeout: 2 * time.Second}
+	return &client
+}
+
+type writeTimeoutTransport struct {
+	base    http.RoundTripper
+	fixture writeToolFixture
+	timeout time.Duration
+}
+
+func (t writeTimeoutTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if _, _, isRead := t.fixture.read(r); isRead {
+		return t.base.RoundTrip(r)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), t.timeout)
+	resp, err := t.base.RoundTrip(r.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+// cancelOnClose keeps the write's deadline in force until the caller is done reading the body.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelOnClose) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 // A lost chart create response leaves no rule id to disable, so a rule the check finds is live.

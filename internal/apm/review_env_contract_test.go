@@ -36,16 +36,24 @@ func TestReviewEnvQueryMatchesReferenceFilter(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var filters []string
-				if err = json.Unmarshal([]byte(reference.Query().Get("filter")), &filters); err != nil {
-					t.Fatal(err)
-				}
-				if len(filters) != 1 {
-					t.Fatalf("unexpected filters: %v", filters)
-				}
-				catalogEnv, err := strconv.Unquote(strings.TrimPrefix(filters[0], "deployment_environment="))
-				if err != nil {
-					t.Fatal(err)
+				var catalogEnv string
+				if strings.HasSuffix(reference.Path, "/open/v1") {
+					catalogEnv = reference.Query().Get("env")
+					if catalogEnv == "" {
+						t.Fatalf("missing env query param in /open/v1 reference URL: %s", reference.String())
+					}
+				} else {
+					var filters []string
+					if err = json.Unmarshal([]byte(reference.Query().Get("filter")), &filters); err != nil {
+						t.Fatal(err)
+					}
+					if len(filters) != 1 {
+						t.Fatalf("unexpected filters: %v", filters)
+					}
+					catalogEnv, err = strconv.Unquote(strings.TrimPrefix(filters[0], "deployment_environment="))
+					if err != nil {
+						t.Fatal(err)
+					}
 				}
 				matcher := regexp.MustCompile(`env=~("(?:[^"\\]|\\.)*")`)
 				found := false

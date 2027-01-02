@@ -14,7 +14,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1250,6 +1249,240 @@ func TestRunStreamPublishesResumeStateAndPerEventCursors(t *testing.T) {
 	}
 }
 
+func TestRunStreamDrainsFullBatchesWithoutWaiting(t *testing.T) {
+	start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	series := make([]map[string]any, maxPollOccurrences+1)
+	for i := range series {
+		series[i] = map[string]any{
+			"metric": map[string]any{
+				"event_name": fmt.Sprintf("deploy-%03d", i), "event_state": "start", "service_name": "checkout", "env": "prod",
+			},
+			"values": [][]any{{float64(start.Add(time.Duration(i) * time.Second).Unix()), "1"}},
+		}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(series)
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return start.Add(time.Hour) })
+	// A poll interval far beyond the test deadline: only an immediate drain delivers the last event.
+	mgr.SetStreamTimingForTests(60_000, 60_000)
+	cursor, err := encodeServerCursor(cursorState{
+		Event: EventChangeEventRecorded, SinceMs: start.Add(-time.Second).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(deadline)
+	defer cancel()
+	sender := &recordingSender{}
+	if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor},
+		&cancelAfterEventsSender{sender: sender, cancel: cancel, count: len(series)}); err != nil {
+		t.Fatal(err)
+	}
+
+	if deadline.Err() != nil {
+		events := 0
+		for _, method := range sender.snapshot() {
+			if method == NotifyEvent {
+				events++
+			}
+		}
+		t.Fatalf("stream delivered %d of %d events before the deadline; a hasMore batch must be drained without waiting for the poll interval", events, len(series))
+	}
+}
+
+func TestRunStreamNeverDeliversEventsSkippedByMaxAge(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		maxAgeMs int64
+		want     []string
+	}{
+		{name: "unbounded", want: []string{"old", "fresh"}},
+		{name: "bounded", maxAgeMs: (5 * time.Minute).Milliseconds(), want: []string{"fresh"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": now.Unix(), "window": 900,
+					"alert_rules": []map[string]any{
+						{"rule_id": "old", "state": "firing", "last_fired_at": now.Add(-10 * time.Minute).Unix()},
+						{"rule_id": "fresh", "state": "firing", "last_fired_at": now.Add(-time.Minute).Unix()},
+					}})
+			}))
+			defer srv.Close()
+			mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+			mgr.SetClockForTests(func() time.Time { return now })
+			mgr.SetStreamTimingForTests(1, 1)
+			cursor, err := encodeServerCursor(cursorState{
+				Event: EventAlertStateChanged, SinceMs: now.Add(-15 * time.Minute).UnixMilli(), State: map[string]string{},
+			}, mgr.cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Later polls run every millisecond; a skipped event that reappeared would deliver "old" well before the deadline.
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			sender := &recordingSender{}
+			if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged, Cursor: &cursor, MaxAgeMs: tc.maxAgeMs},
+				&cancelAfterEventsSender{sender: sender, cancel: cancel, count: 2}); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			sender.mu.Lock()
+			for i, method := range sender.events {
+				if method == NotifyEvent {
+					got = append(got, sender.params[i].(EventOccurrence).Data["rule_id"].(string))
+				}
+			}
+			sender.mu.Unlock()
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("delivered %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// maxAgeMs bounds replay from a cursor; a stream that starts from now (no
+// cursor, or an expired one) must not drop live transitions of old rules.
+func TestRunStreamWithoutReplayIgnoresMaxAge(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	bound := (5 * time.Minute).Milliseconds()
+	noCursor := func(*Manager) *string { return nil }
+	expiredCursor := func(mgr *Manager) *string {
+		expired, err := encodeCursor(cursorState{
+			Event: EventAlertStateChanged, SinceMs: now.Add(-cursorRetention - time.Minute).UnixMilli(), State: map[string]string{},
+		}, mgr.cursorKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &expired
+	}
+	for _, tc := range []struct {
+		name     string
+		cursor   func(*Manager) *string
+		maxAgeMs int64
+	}{
+		{name: "no cursor unbounded", cursor: noCursor},
+		{name: "no cursor bounded", cursor: noCursor, maxAgeMs: bound},
+		{name: "expired cursor bounded", cursor: expiredCursor, maxAgeMs: bound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				state := "firing"
+				if calls.Add(1) > 1 {
+					state = "normal"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": now.Unix(), "window": 900,
+					"alert_rules": []map[string]any{{"rule_id": "a", "state": state, "last_fired_at": now.Add(-10 * time.Minute).Unix()}},
+				})
+			}))
+			defer srv.Close()
+			mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+			mgr.SetClockForTests(func() time.Time { return now })
+			mgr.SetStreamTimingForTests(1, 1)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			sender := &recordingSender{}
+			if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged, Cursor: tc.cursor(mgr), MaxAgeMs: tc.maxAgeMs},
+				&cancelAfterEventsSender{sender: sender, cancel: cancel, count: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() < 2 {
+				t.Fatal("fixture never observed the transition")
+			}
+			var got []string
+			sender.mu.Lock()
+			for i, method := range sender.events {
+				if method == NotifyEvent {
+					got = append(got, sender.params[i].(EventOccurrence).Data["state"].(string))
+				}
+			}
+			sender.mu.Unlock()
+			if !slices.Equal(got, []string{"normal"}) {
+				t.Fatalf("delivered %v, want [normal]", got)
+			}
+		})
+	}
+}
+
+// maxAgeMs bounds the replay a resumed stream starts with; transitions it
+// observes afterwards are live, even when they carry an old upstream timestamp.
+func TestRunStreamWithReplayKeepsLiveTransitions(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		// firingCalls is how many upstream calls see the rule firing before it recovers.
+		firingCalls int32
+		cursor      func(*Manager) *string
+	}{
+		{name: "recent cursor", firingCalls: 2, cursor: func(mgr *Manager) *string {
+			seed, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return seed.Cursor
+		}},
+		{name: "cursor past the floor", firingCalls: 1, cursor: func(mgr *Manager) *string {
+			stale, err := encodeServerCursor(cursorState{
+				Event: EventAlertStateChanged, SinceMs: now.Add(-15 * time.Minute).UnixMilli(), State: map[string]string{},
+			}, mgr.cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &stale
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				state := "firing"
+				if calls.Add(1) > tc.firingCalls {
+					state = "normal"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": now.Unix(), "window": 900,
+					"alert_rules": []map[string]any{{"rule_id": "a", "state": state, "last_fired_at": now.Add(-10 * time.Minute).Unix()}},
+				})
+			}))
+			defer srv.Close()
+			mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+			mgr.SetClockForTests(func() time.Time { return now })
+			mgr.SetStreamTimingForTests(1, 1)
+			cursor := tc.cursor(mgr)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			sender := &recordingSender{}
+			if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged, Cursor: cursor, MaxAgeMs: (5 * time.Minute).Milliseconds()},
+				&cancelAfterEventsSender{sender: sender, cancel: cancel, count: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() <= tc.firingCalls {
+				t.Fatal("fixture never observed the transition")
+			}
+			var got []string
+			sender.mu.Lock()
+			for i, method := range sender.events {
+				if method == NotifyEvent {
+					got = append(got, sender.params[i].(EventOccurrence).Data["state"].(string))
+				}
+			}
+			sender.mu.Unlock()
+			if !slices.Equal(got, []string{"normal"}) {
+				t.Fatalf("delivered %v, want [normal]", got)
+			}
+		})
+	}
+}
+
 func TestRunStreamPublishesAcceptedStartCursor(t *testing.T) {
 	now := time.Unix(1765965600, 0).UTC()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1448,7 +1681,7 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 		}
 		var msg map[string]any
 		_ = json.Unmarshal(body, &msg)
-		if msg["type"] == "challenge" {
+		if msg["type"] == "verification" {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": msg["challenge"].(string)})
 			return
@@ -1499,7 +1732,7 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sub.ID == "" || sub.DeliveryStatus != "healthy" {
+	if sub.ID == "" || sub.DeliveryStatus == nil || !sub.DeliveryStatus.Active || sub.DeliveryStatus.LastError != nil {
 		t.Fatalf("subscribe = %+v", sub)
 	}
 
@@ -1646,7 +1879,7 @@ func TestWebhookDispatchUsesSubscriberAuthorization(t *testing.T) {
 	subscriber, _ := auth.RequestTokenFromContext(ctx)
 	if _, err := mgr.Subscribe(ctx, &SubscribeEventsParams{
 		Name:     EventAlertStateChanged,
-		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "secret"},
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1869,8 +2102,9 @@ func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
 		Name:   EventAlertStateChanged,
 		Cursor: &cursor,
 		Delivery: DeliveryConfig{
-			Mode: DeliveryModeWebhook,
-			URL:  "https://callback.example/hook",
+			Mode:   DeliveryModeWebhook,
+			URL:    "https://callback.example/hook",
+			Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -1881,13 +2115,181 @@ func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
 	}
 }
 
+func TestSubscribeMaxAgeMsResetsCursorPastFloor(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": now.Unix(), "window": 900, "alert_rules": []any{}})
+	}))
+	defer srv.Close()
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
+	cursor, err := encodeServerCursor(cursorState{
+		Event: EventAlertStateChanged, SinceMs: now.Add(-10 * time.Minute).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subscribe := func(maxAgeMs int64) (*SubscribeEventsResult, error) {
+		return mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+			Name: EventAlertStateChanged, Cursor: &cursor, MaxAgeMs: maxAgeMs,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
+		})
+	}
+
+	if _, err := subscribe(-1); err == nil {
+		t.Fatal("expected error for negative maxAgeMs")
+	}
+	within, err := subscribe((10 * time.Minute).Milliseconds())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if within.Truncated || within.Cursor == nil || *within.Cursor != cursor {
+		t.Fatalf("maxAgeMs at cursor: truncated=%v cursor changed=%v, want cursor kept", within.Truncated, within.Cursor == nil || *within.Cursor != cursor)
+	}
+	past, err := subscribe((5 * time.Minute).Milliseconds())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !past.Truncated || past.Cursor == nil || *past.Cursor == cursor {
+		t.Fatalf("maxAgeMs past cursor: truncated=%v, want truncated=true and a fresh cursor", past.Truncated)
+	}
+}
+
+// A per-event cursor keeps the batch's original SinceMs; its delivered position
+// is the last event's timestamp, which is what maxAgeMs must be compared with.
+func TestMaxAgeMsComparesDeliveredPositionOfEventCursor(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": now.Unix(), "window": 900,
+			"alert_rules": []map[string]any{
+				{"rule_id": "first", "state": "firing", "last_fired_at": now.Add(-2 * time.Minute).Unix()},
+				{"rule_id": "second", "state": "firing", "last_fired_at": now.Add(-time.Minute).Unix()},
+			}})
+	}))
+	defer srv.Close()
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
+	initial, err := encodeServerCursor(cursorState{
+		Event: EventAlertStateChanged, SinceMs: now.Add(-10 * time.Minute).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &initial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Events) != 2 {
+		t.Fatalf("fixture: got %d events, want 2", len(batch.Events))
+	}
+	afterFirst := batch.Events[0].Cursor
+	maxAgeMs := (5 * time.Minute).Milliseconds()
+
+	polled, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: afterFirst, MaxAgeMs: maxAgeMs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if polled.Truncated || len(polled.Events) != 1 || polled.Events[0].Data["rule_id"] != "second" {
+		t.Fatalf("poll: truncated=%v events=%d, want the pending one-minute-old event and no gap", polled.Truncated, len(polled.Events))
+	}
+
+	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name: EventAlertStateChanged, Cursor: afterFirst, MaxAgeMs: maxAgeMs,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: sub.Cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.Truncated || len(replayed.Events) != 1 || replayed.Events[0].Data["rule_id"] != "second" {
+		t.Fatalf("subscribe: truncated=%v pending=%d, want the cursor kept with the one-minute-old event pending", sub.Truncated, len(replayed.Events))
+	}
+}
+
+func TestPollMaxAgeMsSkipsOnlyReplayedHistory(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	maxAgeMs := (5 * time.Minute).Milliseconds()
+
+	t.Run("skipped events stay skipped after a capped batch", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": now.Unix(), "window": 900,
+				"alert_rules": []map[string]any{
+					{"rule_id": "stale", "state": "firing", "last_fired_at": now.Add(-10 * time.Minute).Unix()},
+					{"rule_id": "first", "state": "firing", "last_fired_at": now.Add(-2 * time.Minute).Unix()},
+					{"rule_id": "second", "state": "firing", "last_fired_at": now.Add(-time.Minute).Unix()},
+				}})
+		}))
+		defer srv.Close()
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetClockForTests(func() time.Time { return now })
+		cursor, err := encodeServerCursor(cursorState{
+			Event: EventAlertStateChanged, SinceMs: now.Add(-15 * time.Minute).UnixMilli(), State: map[string]string{},
+		}, mgr.cursorKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		capped, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor, MaxAgeMs: maxAgeMs, MaxEvents: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !capped.Truncated || !capped.HasMore || len(capped.Events) != 1 || capped.Events[0].Data["rule_id"] != "first" {
+			t.Fatalf("capped replay: truncated=%v hasMore=%v events=%d, want only first, truncated and hasMore", capped.Truncated, capped.HasMore, len(capped.Events))
+		}
+		for name, next := range map[string]*string{"batch cursor": capped.Cursor, "event cursor": capped.Events[0].Cursor} {
+			drained, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: next})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, occurrence := range drained.Events {
+				got = append(got, occurrence.Data["rule_id"].(string))
+			}
+			if !slices.Equal(got, []string{"second"}) {
+				t.Fatalf("drain from %s delivered %v, want [second]: a skipped event must not reappear", name, got)
+			}
+		}
+	})
+
+	t.Run("cursor within the window keeps old-timestamped transitions", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			state := "firing"
+			if calls.Add(1) > 1 {
+				state = "normal"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": now.Unix(), "window": 900,
+				"alert_rules": []map[string]any{{"rule_id": "a", "state": state, "last_fired_at": now.Add(-10 * time.Minute).Unix()}},
+			})
+		}))
+		defer srv.Close()
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetClockForTests(func() time.Time { return now })
+		seed, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged})
+		if err != nil {
+			t.Fatal(err)
+		}
+		polled, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: seed.Cursor, MaxAgeMs: maxAgeMs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if polled.Truncated || len(polled.Events) != 1 || polled.Events[0].Data["state"] != "normal" {
+			t.Fatalf("truncated=%v events=%d, want the normal transition and no gap", polled.Truncated, len(polled.Events))
+		}
+	})
+}
+
 func TestSubscribeToWebhookOnlyEventWithoutCursorOrSince(t *testing.T) {
 	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
 	before := time.Now().UnixMilli()
 	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
 		Name:     EventInvestigationCompleted,
-		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 	})
 	if err != nil {
 		t.Fatalf("Subscribe: %v", err)
@@ -1938,7 +2340,7 @@ func TestSubscribeWebhookOnlyEventRebaselinesExpiredCursor(t *testing.T) {
 			sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
 				Name:     EventInvestigationCompleted,
 				Cursor:   &supplied,
-				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 			})
 			if err != nil {
 				t.Fatalf("Subscribe: %v", err)
@@ -2126,7 +2528,7 @@ func pollCursor(ctx context.Context, t *testing.T, mgr *Manager) *string {
 func subscribeWebhook(ctx context.Context, mgr *Manager, name string, cursor *string) error {
 	_, err := mgr.Subscribe(ctx, &SubscribeEventsParams{
 		Name: name, Cursor: cursor,
-		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example.test/hook", Secret: "secret"},
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example.test/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 	})
 	return err
 }
@@ -2601,7 +3003,7 @@ func TestManagerCursorRejectionsCarryRecoveryHint(t *testing.T) {
 	}
 }
 
-func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
+func TestPollFullBatchSetsHasMoreAndEnrichesEvents(t *testing.T) {
 	start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
 	series := make([]map[string]any, maxPollOccurrences+1)
 	for i := range series {
@@ -2630,17 +3032,11 @@ func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Truncated {
-		t.Fatal("expected truncated result for a batch over maxPollOccurrences")
+	if !result.HasMore {
+		t.Fatal("expected hasMore=true for a batch over maxPollOccurrences")
 	}
-	if got := result.Meta["truncationReason"]; got != "batch_capped" {
-		t.Fatalf("truncationReason = %v, want batch_capped", got)
-	}
-	if got := result.Meta["backfillTool"]; got != "get_change_events" {
-		t.Fatalf("backfillTool = %v, want get_change_events", got)
-	}
-	if hint, _ := result.Meta["hint"].(string); !strings.Contains(hint, "get_change_events") {
-		t.Fatalf("hint = %q, want backfill tool named", hint)
+	if result.Truncated {
+		t.Fatal("expected truncated=false for a batch capped without a gap")
 	}
 
 	if len(result.Events) != maxPollOccurrences {
@@ -2659,6 +3055,83 @@ func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
 		if url, _ := occ.Data["url"].(string); !strings.Contains(url, "/organizations/test-org/") {
 			t.Fatalf("%s url = %q, want deep link for test-org", occ.EventID, url)
 		}
+	}
+}
+
+func TestPollReplayBoundsAndHasMore(t *testing.T) {
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"metric": map[string]any{"event_name": "deploy-old", "event_state": "start", "service_name": "api", "env": "prod"}, "values": [][]any{{float64(base.Add(-10 * time.Minute).Unix()), "1"}}},
+			{"metric": map[string]any{"event_name": "deploy-1", "event_state": "start", "service_name": "api", "env": "prod"}, "values": [][]any{{float64(base.Add(-2 * time.Minute).Unix()), "1"}}},
+			{"metric": map[string]any{"event_name": "deploy-2", "event_state": "start", "service_name": "api", "env": "prod"}, "values": [][]any{{float64(base.Add(-1 * time.Minute).Unix()), "1"}}},
+		})
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return base })
+
+	cursor, err := encodeServerCursor(cursorState{
+		Version: cursorVersion, Event: EventChangeEventRecorded,
+		SinceMs: base.Add(-15 * time.Minute).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, MaxEvents: -1}); err == nil {
+		t.Fatal("expected error for negative maxEvents")
+	}
+	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, MaxAgeMs: -1}); err == nil {
+		t.Fatal("expected error for negative maxAgeMs")
+	}
+
+	maxAgeRes, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangeEventRecorded, Cursor: &cursor, MaxAgeMs: int64((5 * time.Minute).Milliseconds()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(maxAgeRes.Events) != 2 {
+		t.Fatalf("maxAgeMs events = %d, want 2 (stale event dropped)", len(maxAgeRes.Events))
+	}
+	// SEP-3415: a maxAgeMs floor past the cursor skips events, so the result must say so.
+	if !maxAgeRes.Truncated || maxAgeRes.Meta["truncationReason"] != "max_age" || maxAgeRes.Meta["backfillTool"] != "get_change_events" {
+		t.Fatalf("maxAgeMs past cursor: truncated=%v meta=%v, want truncated=true, reason max_age, backfillTool get_change_events", maxAgeRes.Truncated, maxAgeRes.Meta)
+	}
+
+	withinFloor, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangeEventRecorded, Cursor: &cursor, MaxAgeMs: int64((15 * time.Minute).Milliseconds()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withinFloor.Events) != 3 || withinFloor.Truncated {
+		t.Fatalf("maxAgeMs at cursor: len=%d truncated=%v, want len=3 truncated=false", len(withinFloor.Events), withinFloor.Truncated)
+	}
+
+	// maxAgeMs is ignored without a cursor: null already means "start from now".
+	bootstrap, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangeEventRecorded, MaxAgeMs: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bootstrap.Truncated {
+		t.Fatalf("maxAgeMs without cursor: truncated=true meta=%v, want ignored", bootstrap.Meta)
+	}
+
+	maxEvtRes, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangeEventRecorded, Cursor: &cursor, MaxEvents: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(maxEvtRes.Events) != 1 || !maxEvtRes.HasMore || maxEvtRes.Truncated {
+		t.Fatalf("maxEvents=1 got len=%d hasMore=%v truncated=%v, want len=1 hasMore=true truncated=false",
+			len(maxEvtRes.Events), maxEvtRes.HasMore, maxEvtRes.Truncated)
 	}
 }
 
@@ -2691,7 +3164,7 @@ func changeEventBatchManager(t *testing.T, count int, spacing time.Duration, ext
 	return mgr, cursor
 }
 
-// pollAllPages follows returned cursors until a result is not truncated and
+// pollAllPages follows returned cursors until a result is complete and
 // returns every delivered occurrence in order.
 func pollAllPages(t *testing.T, mgr *Manager, name, cursor string, maxPolls int) []EventOccurrence {
 	t.Helper()
@@ -2711,13 +3184,13 @@ func pollAllPages(t *testing.T, mgr *Manager, name, cursor string, maxPolls int)
 			t.Fatalf("page %d = %d bytes, want at most 32 KiB", page, len(body))
 		}
 		delivered = append(delivered, result.Events...)
-		if !result.Truncated {
+		if !result.Truncated && !result.HasMore {
 			t.Logf("%d events in %d polls, largest page %d bytes", len(delivered), page+1, largest)
 			return delivered
 		}
 		cursor = *result.Cursor
 	}
-	t.Fatalf("still truncated after %d polls", maxPolls)
+	t.Fatalf("still incomplete after %d polls", maxPolls)
 	return nil
 }
 
@@ -2972,8 +3445,7 @@ func TestPollReturnsSingleOversizedOccurrence(t *testing.T) {
 	}
 }
 
-func TestPollBoundedKeepsBatchCappedReasonWhenAlsoSizeCut(t *testing.T) {
-	// A full 100-event batch never fits in 32 KB, so over events/poll the count cap always comes with a size cut.
+func TestPollBoundedSetsHasMoreAndPreservesTruncationMetaWhenSizeCut(t *testing.T) {
 	mgr, cursor := changeEventBatchManager(t, maxPollOccurrences+20, time.Second, "")
 	params := &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor}
 	uncapped, err := mgr.Poll(context.Background(), params)
@@ -2984,14 +3456,29 @@ func TestPollBoundedKeepsBatchCappedReasonWhenAlsoSizeCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(bounded.Events) >= maxPollOccurrences || !bounded.Truncated {
-		t.Fatalf("events = %d, truncated = %v, want a size-cut page", len(bounded.Events), bounded.Truncated)
+	if len(bounded.Events) >= maxPollOccurrences || !bounded.Truncated || !bounded.HasMore {
+		t.Fatalf("events = %d, truncated = %v, hasMore = %v, want a size-cut page with hasMore", len(bounded.Events), bounded.Truncated, bounded.HasMore)
 	}
-	if !reflect.DeepEqual(bounded.Meta, uncapped.Meta) || bounded.Meta["truncationReason"] != "batch_capped" {
-		t.Fatalf("meta = %v, want Poll's batch_capped meta %v", bounded.Meta, uncapped.Meta)
+	if uncapped.Truncated || !uncapped.HasMore || uncapped.Meta != nil {
+		t.Fatalf("uncapped = (truncated=%v hasMore=%v meta=%v), want hasMore without truncation", uncapped.Truncated, uncapped.HasMore, uncapped.Meta)
+	}
+	if bounded.Meta["truncationReason"] != "size_capped" {
+		t.Fatalf("meta = %v, want size_capped", bounded.Meta)
 	}
 	if *bounded.Cursor != *bounded.Events[len(bounded.Events)-1].Cursor {
 		t.Fatal("result cursor is not the last returned event's cursor")
+	}
+
+	maxAgeRes, err := mgr.PollBounded(context.Background(), &PollEventsParams{
+		Name:     EventChangeEventRecorded,
+		Cursor:   &cursor,
+		MaxAgeMs: int64((30 * time.Minute).Milliseconds()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maxAgeRes.Truncated || maxAgeRes.Meta["truncationReason"] != "max_age" {
+		t.Fatalf("size-cut + maxAgeMs meta = %v, want max_age preserved", maxAgeRes.Meta)
 	}
 }
 
@@ -3016,6 +3503,196 @@ func TestPollBoundedDrainsLongHistoryWithinResponseBound(t *testing.T) {
 				t.Fatalf("delivered = %d, unique = %d, want %d", len(delivered), len(seen), tc.count)
 			}
 		})
+	}
+}
+
+func TestRunStreamChangelogMaxAgeNeverDeliversSkippedEntry(t *testing.T) {
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		maxAgeMs int64
+		want     []string
+	}{
+		{name: "unbounded", want: []string{"Old entry", "Fresh entry"}},
+		{name: "bounded", maxAgeMs: (5 * time.Minute).Milliseconds(), want: []string{"Fresh entry"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newChangelogFixture(t, base)
+			f.items = []string{
+				changelogItem("changelog/old", "Old entry", base.Add(-10*time.Minute)),
+				changelogItem("changelog/fresh", "Fresh entry", base.Add(-time.Minute)),
+			}
+			f.mgr.SetStreamTimingForTests(1, 1)
+			cursor, err := encodeServerCursor(cursorState{
+				Event: EventChangelogPublished, SinceMs: base.Add(-15 * time.Minute).UnixMilli(), State: map[string]string{},
+			}, f.mgr.cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Later polls run every millisecond; an un-folded skipped changelog entry
+			// would reappear after "Fresh entry" before the deadline.
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+			defer cancel()
+			sender := &recordingSender{}
+			if _, err := RunStream(ctx, f.mgr, &StreamEventsParams{
+				Name: EventChangelogPublished, Cursor: &cursor, MaxAgeMs: tc.maxAgeMs,
+			}, &cancelAfterEventsSender{sender: sender, cancel: cancel, count: 2}); err != nil {
+				t.Fatal(err)
+			}
+
+			var got []string
+			sender.mu.Lock()
+			for i, method := range sender.events {
+				if method == NotifyEvent {
+					got = append(got, sender.params[i].(EventOccurrence).Data["title"].(string))
+				}
+			}
+			sender.mu.Unlock()
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("delivered %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPollChangelogMaxAgeSkipsAcrossPerEventAndCappedCursors(t *testing.T) {
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	f := newChangelogFixture(t, base)
+	f.items = []string{
+		changelogItem("changelog/old", "Old entry", base.Add(-10*time.Minute)),
+		changelogItem("changelog/fresh-1", "Fresh 1", base.Add(-2*time.Minute)),
+		changelogItem("changelog/fresh-2", "Fresh 2", base.Add(-time.Minute)),
+	}
+	cursor, err := encodeServerCursor(cursorState{
+		Event: EventChangelogPublished, SinceMs: base.Add(-15 * time.Minute).UnixMilli(), State: map[string]string{},
+	}, f.mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxAgeMs := (5 * time.Minute).Milliseconds()
+
+	capped, err := f.mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangelogPublished, Cursor: &cursor, MaxAgeMs: maxAgeMs, MaxEvents: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !capped.Truncated || !capped.HasMore || len(capped.Events) != 1 || capped.Events[0].Data["title"] != "Fresh 1" {
+		t.Fatalf("capped = (truncated=%v hasMore=%v events=%d), want Fresh 1", capped.Truncated, capped.HasMore, len(capped.Events))
+	}
+	for name, next := range map[string]*string{"batch cursor": capped.Cursor, "event cursor": capped.Events[0].Cursor} {
+		nextRes := f.poll(t, next)
+		if len(nextRes.Events) != 1 || nextRes.Events[0].Data["title"] != "Fresh 2" {
+			t.Fatalf("%s delivered %+v, want only Fresh 2", name, nextRes.Events)
+		}
+		tail := f.poll(t, nextRes.Cursor)
+		if len(tail.Events) != 0 {
+			t.Fatalf("%s tail delivered %+v, want 0", name, tail.Events)
+		}
+	}
+
+	uncapped, err := f.mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangelogPublished, Cursor: &cursor, MaxAgeMs: maxAgeMs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(uncapped.Events) != 2 {
+		t.Fatalf("uncapped events = %d, want 2", len(uncapped.Events))
+	}
+	afterUncapped := f.poll(t, uncapped.Cursor)
+	if len(afterUncapped.Events) != 0 {
+		t.Fatalf("after uncapped delivered %+v, want 0", afterUncapped.Events)
+	}
+}
+
+func TestPollChangeEventMaxAgeAllSkippedAdvancesTerminalCursor(t *testing.T) {
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"metric": map[string]any{"event_name": "deploy-old", "event_state": "start", "service_name": "api", "env": "prod"}, "values": [][]any{{float64(base.Add(-10 * time.Minute).Unix()), "1"}}},
+		})
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return base })
+	cursor, err := encodeServerCursor(cursorState{
+		Event: EventChangeEventRecorded, SinceMs: base.Add(-15 * time.Minute).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangeEventRecorded, Cursor: &cursor, MaxAgeMs: (5 * time.Minute).Milliseconds(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Events) != 0 || !first.Truncated || first.Meta["truncationReason"] != "max_age" {
+		t.Fatalf("first = (events=%d truncated=%v meta=%v), want 0 events and max_age", len(first.Events), first.Truncated, first.Meta)
+	}
+
+	second, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangeEventRecorded, Cursor: first.Cursor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Events) != 0 {
+		t.Fatalf("second poll replayed skipped change event: %+v", second.Events)
+	}
+}
+
+func TestPollBoundedHonorsMaxEventsWhenResumingDeferred(t *testing.T) {
+	rules := make([]map[string]any, 60)
+	state := make(map[string]string, len(rules))
+	for i := range rules {
+		id := fmt.Sprintf("rule-%03d", i)
+		state[id] = "normal"
+		rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": "firing", "alerts": []any{}}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": rules})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	cursor, err := encodeServerCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().Add(-time.Minute).UnixMilli(), State: state}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Truncated || !first.HasMore || len(first.Events) >= 60 {
+		t.Fatalf("first = (events=%d truncated=%v hasMore=%v), want size-cut page with hasMore", len(first.Events), first.Truncated, first.HasMore)
+	}
+
+	next, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: first.Cursor, MaxEvents: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Events) != 2 || !next.HasMore || next.Truncated {
+		t.Fatalf("resumed maxEvents=2 = (events=%d hasMore=%v truncated=%v), want 2 events, hasMore=true, truncated=false",
+			len(next.Events), next.HasMore, next.Truncated)
+	}
+
+	delivered := append(append([]EventOccurrence{}, first.Events...), next.Events...)
+	delivered = append(delivered, pollAllPages(t, mgr, EventAlertStateChanged, *next.Cursor, 30)...)
+	seen := map[any]bool{}
+	for _, ev := range delivered {
+		if seen[ev.Data["rule_id"]] {
+			t.Fatalf("duplicate rule %v", ev.Data["rule_id"])
+		}
+		seen[ev.Data["rule_id"]] = true
+	}
+	if len(seen) != 60 {
+		t.Fatalf("delivered %d unique rules, want 60", len(seen))
 	}
 }
 
@@ -3722,5 +4399,119 @@ func TestRunStreamReturnsTerminatedSendFailure(t *testing.T) {
 	_, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged}, &failingTerminatedSender{})
 	if err == nil || !strings.Contains(err.Error(), "connection closed") {
 		t.Fatalf("RunStream err = %v, want the terminated send failure", err)
+	}
+}
+
+func TestCountLimitedPollThenStreamKeepsPendingEvents(t *testing.T) {
+	for _, limit := range []int{0, 20} {
+		t.Run(fmt.Sprintf("limit_%d", limit), func(t *testing.T) {
+			now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+			var gone atomic.Bool
+			rules := make([]map[string]any, 60)
+			state := map[string]string{}
+			for i := range rules {
+				id := fmt.Sprintf("rule-%03d", i)
+				state[id] = "normal"
+				rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": "firing", "alerts": []any{}}
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				current := rules
+				if gone.Load() {
+					current = []map[string]any{}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"timestamp":   now.Unix(),
+					"window":      900,
+					"alert_rules": current,
+				})
+			}))
+			defer srv.Close()
+
+			mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+			mgr.SetClockForTests(func() time.Time { return now })
+			mgr.SetStreamTimingForTests(1, 1)
+			cursor, err := encodeServerCursor(cursorState{
+				Event:   EventAlertStateChanged,
+				SinceMs: now.Add(-time.Minute).UnixMilli(),
+				State:   state,
+			}, mgr.cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			first, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !first.Truncated || len(first.Events) == 0 || len(first.Events) >= 60 {
+				t.Fatalf("fixture first=%d truncated=%v", len(first.Events), first.Truncated)
+			}
+			gone.Store(true)
+
+			p := PollEventsParams{Name: EventAlertStateChanged, Cursor: first.Cursor}
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"maxEvents":%d}`, limit)), &p); err != nil {
+				t.Fatal(err)
+			}
+			second, err := mgr.PollBounded(context.Background(), &p)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Verify draining via PollBounded terminates cleanly with HasMore=false.
+			pollSeen := map[string]bool{}
+			for _, batch := range [][]EventOccurrence{first.Events, second.Events} {
+				for _, ev := range batch {
+					pollSeen[ev.EventID] = true
+				}
+			}
+			pollCursor := second.Cursor
+			lastHasMore := second.HasMore
+			for steps := 0; lastHasMore && steps < 20; steps++ {
+				next, err := mgr.PollBounded(context.Background(), &PollEventsParams{
+					Name:      EventAlertStateChanged,
+					Cursor:    pollCursor,
+					MaxEvents: p.MaxEvents,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, ev := range next.Events {
+					pollSeen[ev.EventID] = true
+				}
+				pollCursor = next.Cursor
+				lastHasMore = next.HasMore
+			}
+			if lastHasMore {
+				t.Fatalf("HasMore stayed true after draining (got %d unique events)", len(pollSeen))
+			}
+			if len(pollSeen) != 60 {
+				t.Fatalf("polled %d unique pending transitions; want 60", len(pollSeen))
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			recorder := &recordingSender{}
+			remaining := 60 - len(first.Events) - len(second.Events)
+			_, err = RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged, Cursor: second.Cursor}, &cancelAfterEventsSender{sender: recorder, cancel: cancel, count: remaining})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]bool{}
+			for _, batch := range [][]EventOccurrence{first.Events, second.Events} {
+				for _, ev := range batch {
+					seen[ev.EventID] = true
+				}
+			}
+			recorder.mu.Lock()
+			for i, method := range recorder.events {
+				if method == NotifyEvent {
+					seen[recorder.params[i].(EventOccurrence).EventID] = true
+				}
+			}
+			recorder.mu.Unlock()
+			if len(seen) != 60 {
+				t.Fatalf("delivered %d unique pending transitions; want 60", len(seen))
+			}
+		})
 	}
 }

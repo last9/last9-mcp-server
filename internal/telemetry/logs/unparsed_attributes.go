@@ -11,6 +11,7 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/telemetry"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -132,7 +133,7 @@ func (c *attributeDiscoveryCache) checkWindow(ctx context.Context, query unparse
 	if query.index != "" {
 		queryParams.Set("index", query.index)
 	}
-	attributes, err := discoverLogAttributes(ctx, query.client, query.cfg, attributeDiscoveryScope(query.service), startSec, endSec, query.index, queryParams)
+	attributes, _, err := discoverLogAttributes(ctx, query.client, query.cfg, attributeDiscoveryScope(query.service), startSec, endSec, query.index, queryParams)
 	if err != nil {
 		return nil
 	}
@@ -313,13 +314,10 @@ func collectAggregateAttributeReferences(stage map[string]interface{}, add func(
 
 func collectFunctionAttributeReferences(raw interface{}, add func(string)) {
 	function, _ := raw.(map[string]interface{})
-	for name, indexes := range logAggregateFieldArgIndexes {
-		args, _ := function[name].([]interface{})
-		for _, index := range indexes {
-			if index < len(args) {
-				field, _ := args[index].(string)
-				add(field)
-			}
+	for name, rawArgs := range function {
+		args, _ := rawArgs.([]interface{})
+		if field, _, ok := telemetry.AggregateFieldArg(name, args); ok {
+			add(field)
 		}
 	}
 }

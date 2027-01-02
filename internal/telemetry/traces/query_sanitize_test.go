@@ -313,6 +313,35 @@ func TestSanitizeTraceJSONQuery_ValidatesQuantileArguments(t *testing.T) {
 	}
 }
 
+func TestSanitizeTraceJSONQuery_ValidatesQuantileExactArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []interface{}
+		wantPath string
+	}{
+		{"valid", []interface{}{0.99, "Duration"}, ""},
+		{"field only", []interface{}{"Duration"}, "tracejson_query[0].function.$quantile_exact"},
+		{"swapped", []interface{}{"Duration", 0.99}, "tracejson_query[0].function.$quantile_exact[0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := SanitizeTraceJSONQuery([]map[string]interface{}{{
+				"type": "window_aggregate", "function": map[string]interface{}{"$quantile_exact": tc.args},
+				"as": "p99", "window": []interface{}{"5", "minutes"},
+			}})
+			if tc.wantPath == "" {
+				if err != nil {
+					t.Fatalf("valid $quantile_exact rejected: %v", err)
+				}
+				return
+			}
+			var pipelineErr *tracePipelineError
+			if err == nil || !errors.As(err, &pipelineErr) || pipelineErr.Path() != tc.wantPath || !strings.Contains(err.Error(), "$quantile_exact at tracejson_query[0].function.$quantile_exact must be exactly [level, field]") {
+				t.Fatalf("expected actionable $quantile_exact error at %s, got: %v", tc.wantPath, err)
+			}
+		})
+	}
+}
+
 func TestSanitizeTraceJSONQuery_WrongAggregateKeys(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -1258,6 +1287,167 @@ func TestSanitizeTraceJSONQuery_GroupByNormalization(t *testing.T) {
 					t.Errorf("error %q does not contain %q", err, tt.errContains)
 				}
 			})
+		}
+	})
+
+	t.Run("classifies normalized groupby string fields and normalizes over_time operands", func(t *testing.T) {
+		for _, rawField := range []string{`"ServiceName"`, "service.name"} {
+			stages := []map[string]interface{}{
+				{
+					"type": "aggregate",
+					"aggregates": []interface{}{
+						map[string]interface{}{"function": map[string]interface{}{"$sum": []interface{}{"svc"}}, "as": "total"},
+					},
+					"groupby": map[string]interface{}{rawField: "svc"},
+				},
+			}
+			err := SanitizeTraceJSONQuery(stages)
+			if err == nil || !strings.Contains(err.Error(), "string-backed output") {
+				t.Fatalf("rawField=%q: expected string-backed output error, got %v", rawField, err)
+			}
+		}
+
+		windowStages := []map[string]interface{}{
+			{
+				"type":     "window_aggregate",
+				"function": map[string]interface{}{"$avg_over_time": []interface{}{"SpanAttributes['db.duration_ms']"}},
+				"as":       "avg_ms",
+				"window":   []interface{}{"60", "minutes"},
+			},
+		}
+		if err := SanitizeTraceJSONQuery(windowStages); err != nil {
+			t.Fatalf("SanitizeTraceJSONQuery returned error: %v", err)
+		}
+		avgArgs := windowStages[0]["function"].(map[string]interface{})["$avg_over_time"].([]interface{})
+		if avgArgs[0] != "attributes['db.duration_ms']" {
+			t.Fatalf("window_aggregate $avg_over_time arg not normalized: got %#v", avgArgs[0])
+		}
+	})
+}
+
+func TestSanitizeTraceExpandsInAndNin(t *testing.T) {
+	const (
+		upperTraceA = "0123456789ABCDEF0123456789ABCDEF"
+		upperTraceB = "FEDCBA9876543210FEDCBA9876543210"
+	)
+
+	t.Run("multi-value $in expands to $or of $eq and normalizes OTel IDs", func(t *testing.T) {
+		stages := []map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$in": []interface{}{"TraceId", []interface{}{upperTraceA, upperTraceB}},
+			},
+		}}
+		if err := SanitizeTraceJSONQuery(stages); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		query := stages[0]["query"].(map[string]interface{})
+		branches, ok := query["$or"].([]interface{})
+		if !ok || len(branches) != 2 {
+			t.Fatalf("expected 2-branch $or, got %#v", query)
+		}
+		for i, wantID := range []string{strings.ToLower(upperTraceA), strings.ToLower(upperTraceB)} {
+			eq := branches[i].(map[string]interface{})["$eq"].([]interface{})
+			if eq[0] != "TraceId" || eq[1] != wantID {
+				t.Fatalf("branch %d = %#v, want [TraceId %s]", i, eq, wantID)
+			}
+		}
+	})
+
+	t.Run("multi-value $nin coerces scalars and preserves sibling conditions", func(t *testing.T) {
+		stages := []map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$nin": []interface{}{"attributes['http.status_code']", []interface{}{404, 400}},
+				"$eq":  []interface{}{"ServiceName", "api"},
+			},
+		}}
+		if err := SanitizeTraceJSONQuery(stages); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		andList, ok := stages[0]["query"].(map[string]interface{})["$and"].([]interface{})
+		if !ok || len(andList) != 2 {
+			t.Fatalf("expected 2 entries in $and preserving sibling, got %#v", stages[0]["query"])
+		}
+	})
+
+	t.Run("SanitizeTraceFilterConditions expands $nin and single-value $in and catches invalid field syntax", func(t *testing.T) {
+		got, err := SanitizeTraceFilterConditions([]map[string]interface{}{
+			{"$nin": []interface{}{"SpanKind", []interface{}{"SPAN_KIND_INTERNAL", "SPAN_KIND_CLIENT"}}},
+			{"$in": []interface{}{"ServiceName", []interface{}{"api"}}},
+		}, "filters")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != 3 {
+			t.Fatalf("expected 3 flattened conditions ($nin->2 $neq + $in->1 $eq), got %#v", got)
+		}
+
+		err = SanitizeTraceJSONQuery([]map[string]interface{}{{
+			"type":  "filter",
+			"query": map[string]interface{}{"$in": []interface{}{`attributes["bad"]`, []interface{}{"x", "y"}}},
+		}})
+		if err == nil || !strings.Contains(err.Error(), "single quotes") {
+			t.Fatalf("expected single-quotes syntax error after expansion, got %v", err)
+		}
+	})
+
+	// A lone $in/$nin is rewritten in place. Go may or may not visit a key
+	// inserted mid-range; a presized map (as decoders may build) makes that
+	// visible, so repeat enough times for a revisit to surface.
+	t.Run("SanitizeTraceFilterConditions expands a lone $in or $nin deterministically", func(t *testing.T) {
+		for i := 0; i < 500; i++ {
+			for _, op := range []struct {
+				name   string
+				values []interface{}
+			}{
+				{"$in", []interface{}{"GET"}},
+				{"$nin", []interface{}{"GET"}},
+				{"$nin", []interface{}{"GET", "POST"}},
+			} {
+				condition := make(map[string]interface{}, 64)
+				condition[op.name] = []interface{}{"attributes['http.method']", op.values}
+				if _, err := SanitizeTraceFilterConditions([]map[string]interface{}{condition}, "filters"); err != nil {
+					t.Fatalf("iteration %d: unexpected error for %s %v: %v", i, op.name, op.values, err)
+				}
+			}
+		}
+	})
+
+	t.Run("SanitizeTraceFilterConditions rejects multi-value $in with filters-array guidance", func(t *testing.T) {
+		for _, condition := range []map[string]interface{}{
+			{"$in": []interface{}{"ServiceName", []interface{}{"api", "web"}}},
+			{"$and": []interface{}{
+				map[string]interface{}{"$in": []interface{}{"ServiceName", []interface{}{"api", "web"}}},
+			}},
+		} {
+			_, err := SanitizeTraceFilterConditions([]map[string]interface{}{condition}, "filters")
+			if err == nil {
+				t.Fatalf("expected error for %#v", condition)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "$in") || !strings.Contains(msg, "exactly one value") || strings.Contains(msg, `"$or" logical operator`) {
+				t.Fatalf("expected $in single-value guidance for %#v, got %v", condition, err)
+			}
+		}
+	})
+
+	t.Run("rejects empty, over-50, non-array, and non-scalar $in values", func(t *testing.T) {
+		many := make([]interface{}, 51)
+		for i := range many {
+			many[i] = "x"
+		}
+		for _, query := range []map[string]interface{}{
+			{"$in": []interface{}{"ServiceName", []interface{}{}}},
+			{"$in": []interface{}{"ServiceName", many}},
+			{"$in": []interface{}{"ServiceName", "api"}},
+			{"$nin": []interface{}{"ServiceName", []interface{}{map[string]interface{}{"k": "v"}}}},
+			{"$in": []interface{}{"ServiceName", []interface{}{nil}}},
+		} {
+			err := SanitizeTraceJSONQuery([]map[string]interface{}{{"type": "filter", "query": query}})
+			if err == nil || !strings.Contains(err.Error(), "1 to 50 scalar values") {
+				t.Fatalf("expected 1 to 50 scalar values error for %#v, got %v", query, err)
+			}
 		}
 	})
 }

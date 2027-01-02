@@ -7,19 +7,31 @@
         "type": "string"
       },
       "alert_group_id": {
-        "description": "(Required) Group ID from get_alerts",
+        "description": "(Required) get_alerts group",
+        "type": "string"
+      },
+      "label_hash": {
+        "description": "Instance label hash",
         "type": "string"
       },
       "mute_until": {
-        "description": "ack only. Existing mute deadline in Unix seconds, 0 or omitted for none. Does not mute.",
+        "description": "ack: existing Unix-second mute; default 0 (none)",
         "type": "integer"
       },
+      "note": {
+        "description": "ack: triage note, max 500 characters",
+        "type": "string"
+      },
       "rule_id": {
-        "description": "(Required) Rule ID from get_alerts",
+        "description": "(Required) get_alerts rule",
         "type": "string"
       },
       "rule_type": {
-        "description": "(Required) Rule type from get_alerts",
+        "description": "(Required) get_alerts type",
+        "type": "string"
+      },
+      "severity": {
+        "description": "breach or threat",
         "type": "string"
       }
     },
@@ -1009,12 +1021,20 @@
     "additionalProperties": false,
     "properties": {
       "destination": {
-        "description": "(Required) Slack webhook URL or channel ID in app mode, PagerDuty routing key, Opsgenie API key, comma-separated emails or HTTPS webhook URL",
+        "description": "(Required) Webhook URL, app channel ID, PagerDuty/Opsgenie key or emails",
         "type": "string",
         "writeOnly": true
       },
       "mention_handles": {
-        "description": "Comma-separated handles to mention or notify, e.g. user|U123ABC|name, usergroup|S123ABC|name, special|here, special|channel. Default none",
+        "description": "Comma-separated: user|id|name, usergroup|S..|name, special|here|channel; msteams: user|guid|name, tag|id|name",
+        "type": "string"
+      },
+      "msteams_app_mode": {
+        "description": "msteams app channel ID mode",
+        "type": "boolean"
+      },
+      "msteams_team_id": {
+        "description": "Optional, msteams_app_mode only",
         "type": "string"
       },
       "name": {
@@ -1022,14 +1042,14 @@
         "type": "string"
       },
       "send_resolved": {
-        "description": "Also notify when the alert resolves. Default true",
+        "description": "Notify on resolve (default true)",
         "type": [
           "null",
           "boolean"
         ]
       },
       "slack_app_mode": {
-        "description": "Slack app channel ID instead of webhook (default false)",
+        "description": "Slack app channel ID mode",
         "type": "boolean"
       },
       "timezone": {
@@ -1037,18 +1057,18 @@
         "type": "string"
       },
       "type": {
-        "description": "(Required) One of slack, pagerduty, opsgenie, email, generic_webhook",
+        "description": "(Required) slack, msteams, pagerduty, opsgenie, email, or generic_webhook",
         "type": "string"
       },
       "webhook_ca_certificate": {
-        "description": "generic_webhook only. Optional private CA certificate (PEM, max 64 KiB).",
+        "description": "generic_webhook PEM CA cert (<=64 KiB)",
         "type": "string"
       },
       "webhook_headers": {
         "additionalProperties": {
           "type": "string"
         },
-        "description": "generic_webhook only. Optional HTTP headers.",
+        "description": "generic_webhook HTTP headers",
         "properties": {},
         "type": "object",
         "writeOnly": true
@@ -1415,23 +1435,31 @@
     "additionalProperties": false,
     "properties": {
       "alert_group_id": {
-        "description": "(Required) Group ID from get_alerts",
+        "description": "(Required) get_alerts group",
+        "type": "string"
+      },
+      "label_hash": {
+        "description": "Instance label hash",
         "type": "string"
       },
       "owner_email": {
-        "description": "Preferred email, case-insensitive. Excludes owner_user_id.",
+        "description": "Preferred email; excludes owner_user_id",
         "type": "string"
       },
       "owner_user_id": {
-        "description": "New owner ID, excludes owner_email",
+        "description": "ID; excludes owner_email",
         "type": "string"
       },
       "rule_id": {
-        "description": "(Required) Rule ID from get_alerts",
+        "description": "(Required) get_alerts rule",
         "type": "string"
       },
       "rule_type": {
-        "description": "(Required) Rule type from get_alerts",
+        "description": "(Required) get_alerts type",
+        "type": "string"
+      },
+      "severity": {
+        "description": "breach or threat",
         "type": "string"
       }
     },

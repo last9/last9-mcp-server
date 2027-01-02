@@ -174,6 +174,16 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	if err != nil {
 		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
 	}
+	if params.MaxEvents < 0 {
+		return nil, NewEventsError(CodeInvalidParams, "maxEvents must be non-negative")
+	}
+	if params.MaxAgeMs < 0 {
+		return nil, NewEventsError(CodeInvalidParams, "maxAgeMs must be non-negative")
+	}
+	batchLimit := maxPollOccurrences
+	if params.MaxEvents > 0 && params.MaxEvents < batchLimit {
+		batchLimit = params.MaxEvents
+	}
 
 	rawCursor := ""
 	if params.Cursor != nil {
@@ -229,7 +239,10 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 
 	identity, _ := auth.CallerIdentityFromContext(ctx)
-	flightKey := pollFlightKey(pollFlightInput{name: params.Name, args: argsMap, cursor: rawCursor, since: rawSince, identity: identity})
+	flightKey := pollFlightKey(pollFlightInput{
+		name: params.Name, args: argsMap, cursor: rawCursor, since: rawSince, identity: identity,
+		maxEvents: params.MaxEvents, maxAgeMs: params.MaxAgeMs,
+	})
 	call, leader := m.acquireFlight(flightKey)
 	if !leader {
 		select {
@@ -241,15 +254,28 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 	defer m.releaseFlight(flightKey, call)
 
+	var skipBefore time.Time
+	if params.MaxAgeMs > 0 && !isBootstrap {
+		if floor := maxAgeFloor(now, params.MaxAgeMs); cursorPosition(prev).Before(floor) {
+			skipBefore = floor
+			truncated = true
+			if truncationReason == "" {
+				truncationReason = "max_age"
+			}
+		}
+	}
+
 	var occurrences []EventOccurrence
 	var nextCursorStr string
-	capped := false
+	hasMore := false
 	if prev.Deferred != nil {
 		if prev.Overflow || prev.Deferred.Terminal.Overflow {
-			truncated, truncationReason = true, "state_overflow"
+			truncated = true
+			if truncationReason == "" {
+				truncationReason = "state_overflow"
+			}
 		}
-		capped = prev.Deferred.Capped
-		occurrences, nextCursorStr, err = m.resumeDeferred(prev)
+		occurrences, nextCursorStr, hasMore, err = m.resumeDeferred(prev, batchLimit, skipBefore)
 	} else {
 		input := pollSourceInput{name: params.Name, args: argsMap, previous: prev, bootstrap: isBootstrap, now: now}
 		var nextState cursorState
@@ -267,23 +293,19 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 				truncationReason = "state_overflow"
 			}
 		}
-		occurrences, nextCursorStr, capped, err = m.finalizePollBatch(occurrences, prev, nextState)
+		occurrences, nextCursorStr, hasMore, err = m.finalizePollBatch(occurrences, prev, nextState, batchLimit, skipBefore)
 	}
 	if err != nil {
 		call.err = err
 		return nil, err
 	}
-	if capped && truncationReason == "" {
-		truncationReason = "batch_capped"
-	}
-	truncated = truncated || capped
 	res := &PollEventsResult{
-		ResultType:  "complete",
-		Events:      occurrences,
-		Cursor:      &nextCursorStr,
-		Truncated:   truncated,
-		NextPollMs:  m.defaultPollMs,
-		batchCapped: capped,
+		ResultType: "complete",
+		Events:     occurrences,
+		Cursor:     &nextCursorStr,
+		Truncated:  truncated,
+		HasMore:    hasMore,
+		NextPollMs: m.defaultPollMs,
 	}
 	if params.Name == EventChangelogPublished {
 		res.NextPollMs = changelogRefresh.Milliseconds()
@@ -342,6 +364,7 @@ func (m *Manager) PollBounded(ctx context.Context, params *PollEventsParams) (*P
 	out.Events = res.Events[:keep]
 	out.Cursor = &cursor
 	out.Truncated = true
+	out.HasMore = true
 	out.Meta = maps.Clone(res.Meta)
 	if out.Meta == nil {
 		// Only the size cut truncated this page; the cursor resumes after its last event, so nothing needs a backfill.
@@ -356,7 +379,7 @@ func (m *Manager) PollBounded(ctx context.Context, params *PollEventsParams) (*P
 // deferRest cuts a page whose result cursor carries the rest of the batch, shrinking
 // the page until its events and that cursor fit the bound. It returns the kept count and the cursor.
 func (m *Manager) deferRest(res *PollEventsResult, sizes []int) (int, string, error) {
-	cut, err := m.newBatchCut(res.Events, *res.Cursor, res.batchCapped)
+	cut, err := m.newBatchCut(res.Events, *res.Cursor, res.HasMore)
 	if err != nil {
 		return 0, "", err
 	}
@@ -396,7 +419,20 @@ func (m *Manager) newBatchCut(events []EventOccurrence, terminal string, capped 
 // state, so the next poll delivers exactly what this batch observed.
 func (c batchCut) after(keep int) cursorState {
 	progress := c.states[keep-1]
-	deferred := &deferredBatch{Terminal: c.terminal, Capped: c.capped, Events: make([]deferredOccurrence, 0, len(c.events)-keep)}
+	progress.Deferred = nil
+	terminal := c.terminal
+	capped := c.capped
+	var tail []deferredOccurrence
+	for terminal.Deferred != nil {
+		tail = append(tail, terminal.Deferred.Events...)
+		capped = terminal.Deferred.Capped
+		terminal = terminal.Deferred.Terminal
+	}
+	deferred := &deferredBatch{
+		Terminal: terminal,
+		Capped:   capped,
+		Events:   make([]deferredOccurrence, 0, len(c.events)-keep+len(tail)),
+	}
 	prior := progress.State
 	for i := keep; i < len(c.events); i++ {
 		delta := map[string]string{}
@@ -410,6 +446,7 @@ func (c batchCut) after(keep int) cursorState {
 		occurrence.Cursor = nil
 		deferred.Events = append(deferred.Events, deferredOccurrence{Occurrence: occurrence, State: delta})
 	}
+	deferred.Events = append(deferred.Events, tail...)
 	progress.Deferred = deferred
 	return progress
 }
@@ -417,7 +454,7 @@ func (c batchCut) after(keep int) cursorState {
 // resumeDeferred serves the events a size-capped page deferred, ending at that batch's terminal
 // cursor. Each event's cursor also carries the events after it: stream and webhook delivery
 // resume from per-event cursors, and the source may no longer report those events.
-func (m *Manager) resumeDeferred(prev cursorState) ([]EventOccurrence, string, error) {
+func (m *Manager) resumeDeferred(prev cursorState, limit int, skipBefore time.Time) ([]EventOccurrence, string, bool, error) {
 	deferred := prev.Deferred
 	prev.Deferred = nil
 	events := make([]EventOccurrence, len(deferred.Events))
@@ -426,26 +463,42 @@ func (m *Manager) resumeDeferred(prev cursorState) ([]EventOccurrence, string, e
 		events[i] = d.Occurrence
 		deltas[d.Occurrence.EventID] = d.State
 	}
-	if _, err := m.assignOccurrenceCursorsWithDeltas(events, prev, deltas); err != nil {
-		return nil, "", err
+	if !skipBefore.IsZero() {
+		var kept []parsedOccurrence
+		kept, prev, _ = skipOccurrencesBefore(parseOccurrences(events), prev, deltas, skipBefore)
+		events = occurrencesFromParsed(kept, events)
 	}
 	terminal, err := m.encodeOccurrenceCursor(deferred.Terminal)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
+	}
+	hasMoreAfter := deferred.Capped || deferred.Terminal.Deferred != nil
+	if len(events) == 0 {
+		return []EventOccurrence{}, terminal, hasMoreAfter, nil
+	}
+	if _, err := m.assignOccurrenceCursorsWithDeltas(events, prev, deltas); err != nil {
+		return nil, "", false, err
 	}
 	cut, err := m.newBatchCut(events, terminal, deferred.Capped)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
-	// The last event has nothing after it, so its cursor stays as assigned.
+	// The last event has nothing after it unless the terminal cursor itself defers more.
 	for i := range len(events) - 1 {
 		cursor, err := m.encodeOccurrenceCursor(cut.after(i + 1))
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		events[i].Cursor = &cursor
 	}
-	return events, terminal, nil
+	if deferred.Terminal.Deferred != nil {
+		last := terminal
+		events[len(events)-1].Cursor = &last
+	}
+	if limit > 0 && len(events) > limit {
+		return events[:limit], *events[limit-1].Cursor, true, nil
+	}
+	return events, terminal, hasMoreAfter, nil
 }
 
 // decodeIssuedCursor decodes a cursor this manager just issued, ignoring its age.
@@ -502,9 +555,90 @@ func parseOccurrences(occurrences []EventOccurrence) []parsedOccurrence {
 	return parsed
 }
 
-func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, terminal cursorState) ([]EventOccurrence, string, bool, error) {
+func maxAgeFloor(now time.Time, maxAgeMs int64) time.Time {
+	return now.Add(-time.Duration(maxAgeMs) * time.Millisecond)
+}
+
+// cursorPosition is how far a cursor has delivered. A per-event cursor keeps
+// its batch's SinceMs, so the last delivered event's timestamp can be later.
+func cursorPosition(state cursorState) time.Time {
+	position := time.UnixMilli(state.SinceMs)
+	if last := parseRFC3339Nano(state.LastTimestamp); last.ok && last.ts.After(position) {
+		return last.ts
+	}
+	return position
+}
+
+type cursorProgress struct {
+	state    cursorState
+	seen     seenTracker
+	boundary seenTracker
+}
+
+func newCursorProgress(base cursorState) *cursorProgress {
+	state := cloneCursorState(base, time.UnixMilli(base.SinceMs))
+	state.SinceMs = base.SinceMs
+	return &cursorProgress{
+		state:    state,
+		seen:     newSeenTracker(state.Seen, maxSeenIDs),
+		boundary: newSeenTracker(state.BoundarySeen, 0),
+	}
+}
+
+func (p *cursorProgress) advance(occ EventOccurrence, delta map[string]string) {
+	for key, value := range delta {
+		p.state.State[key] = value
+	}
+	p.seen.add(occ.EventID)
+	p.state.Seen = p.seen.slice()
+	if occ.Timestamp != p.state.LastTimestamp {
+		p.boundary.reset()
+	}
+	if p.state.BoundaryTarget != "" {
+		p.boundary.reset()
+	} else if p.boundary.len() < maxSeenIDs {
+		p.boundary.add(occ.EventID)
+	} else {
+		p.boundary.reset()
+	}
+	p.state.BoundarySeen = p.boundary.slice()
+	p.state.LastTimestamp = occ.Timestamp
+	p.state.LastID = occ.EventID
+}
+
+// skipOccurrencesBefore drops occurrences older than floor (a zero floor keeps
+// all) and advances cursor progress past them so no cursor reports them again.
+func skipOccurrencesBefore(
+	parsed []parsedOccurrence, previous cursorState, deltas map[string]map[string]string, floor time.Time,
+) ([]parsedOccurrence, cursorState, bool) {
+	if floor.IsZero() {
+		return parsed, previous, false
+	}
+	progress := newCursorProgress(previous)
+	skipped := false
+	kept := parsed[:0]
+	for _, occurrence := range parsed {
+		if !occurrence.at.ok || !occurrence.at.ts.Before(floor) {
+			kept = append(kept, occurrence)
+			continue
+		}
+		skipped = true
+		progress.advance(occurrence.occ, deltas[occurrence.occ.EventID])
+	}
+	if !skipped {
+		return kept, previous, false
+	}
+	return kept, progress.state, true
+}
+
+func (m *Manager) finalizePollBatch(
+	occurrences []EventOccurrence, previous, terminal cursorState, limit int, skipBefore time.Time,
+) ([]EventOccurrence, string, bool, error) {
 	if occurrences == nil {
 		occurrences = []EventOccurrence{}
+	}
+	if limit <= 0 || limit > maxPollOccurrences {
+		limit = maxPollOccurrences
 	}
 	parsed := parsedOccurrencesNotBefore(parseOccurrences(occurrences), previous.LowerBoundMs)
 	if refetchesHistoricalOccurrences(previous.Event) {
@@ -517,25 +651,27 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 		}
 		return parsed[i].occ.EventID < parsed[j].occ.EventID
 	})
-	capped := len(parsed) > maxPollOccurrences
+	parsed, previous, skipped := skipOccurrencesBefore(parsed, previous, deltas, skipBefore)
+	capped := len(parsed) > limit
 	if capped {
-		parsed = parsed[:maxPollOccurrences]
+		parsed = parsed[:limit]
 	}
 	result := occurrences[:len(parsed)]
 	for i := range parsed {
 		result[i] = parsed[i].occ
 		enrichOccurrenceWithTime(&result[i], m.cfg, parsed[i].at)
 	}
-	_, err := m.assignOccurrenceCursorsWithDeltas(result, previous, deltas)
+	progress, err := m.assignOccurrenceCursorsWithDeltas(result, previous, deltas)
 	if err != nil {
 		return nil, "", false, err
 	}
 	if capped {
 		return result, *result[len(result)-1].Cursor, true, nil
 	}
-	if len(result) > 0 {
-		terminal.LastTimestamp = result[len(result)-1].Timestamp
-		terminal.LastID = result[len(result)-1].EventID
+	if len(result) > 0 || skipped {
+		terminal.LastTimestamp = progress.LastTimestamp
+		terminal.LastID = progress.LastID
+		terminal.BoundarySeen = progress.BoundarySeen
 	}
 	if previous.BoundaryTarget != "" {
 		terminal.BoundaryHash = previous.BoundaryTarget
@@ -836,36 +972,16 @@ func occurrenceStateDeltas(occurrences []EventOccurrence, previous cursorState) 
 }
 
 func (m *Manager) assignOccurrenceCursorsWithDeltas(occurrences []EventOccurrence, previous cursorState, deltas map[string]map[string]string) (cursorState, error) {
-	progress := cloneCursorState(previous, time.UnixMilli(previous.SinceMs))
-	progress.SinceMs = previous.SinceMs
-	seen := newSeenTracker(progress.Seen, maxSeenIDs)
-	boundary := newSeenTracker(progress.BoundarySeen, 0)
+	progress := newCursorProgress(previous)
 	for i := range occurrences {
-		for key, value := range deltas[occurrences[i].EventID] {
-			progress.State[key] = value
-		}
-		seen.add(occurrences[i].EventID)
-		progress.Seen = seen.slice()
-		if occurrences[i].Timestamp != progress.LastTimestamp {
-			boundary.reset()
-		}
-		if progress.BoundaryTarget != "" {
-			boundary.reset()
-		} else if boundary.len() < maxSeenIDs {
-			boundary.add(occurrences[i].EventID)
-		} else {
-			boundary.reset()
-		}
-		progress.BoundarySeen = boundary.slice()
-		progress.LastTimestamp = occurrences[i].Timestamp
-		progress.LastID = occurrences[i].EventID
-		cursor, err := m.encodeOccurrenceCursor(progress)
+		progress.advance(occurrences[i], deltas[occurrences[i].EventID])
+		cursor, err := m.encodeOccurrenceCursor(progress.state)
 		if err != nil {
 			return cursorState{}, err
 		}
 		occurrences[i].Cursor = &cursor
 	}
-	return progress, nil
+	return progress.state, nil
 }
 
 func (m *Manager) encodeOccurrenceCursor(state cursorState) (string, error) {
@@ -980,16 +1096,18 @@ func (m *Manager) releaseFlight(key string, call *inflightPoll) {
 }
 
 type pollFlightInput struct {
-	name     string
-	args     map[string]any
-	cursor   string
-	since    string
-	identity auth.CallerIdentity
+	name      string
+	args      map[string]any
+	cursor    string
+	since     string
+	identity  auth.CallerIdentity
+	maxEvents int
+	maxAgeMs  int64
 }
 
 func pollFlightKey(in pollFlightInput) string {
 	encoded, _ := json.Marshal(in.args)
-	return in.name + "|" + string(encoded) + "|" + in.cursor + "|" + in.since + "|" + hex.EncodeToString(in.identity[:])
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%d|%d", in.name, encoded, in.cursor, in.since, hex.EncodeToString(in.identity[:]), in.maxEvents, in.maxAgeMs)
 }
 
 func (m *Manager) pollSource(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {

@@ -97,6 +97,8 @@ type PollEventsParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Cursor    *string         `json:"cursor,omitempty"`
+	MaxEvents int             `json:"maxEvents,omitempty"`
+	MaxAgeMs  int64           `json:"maxAgeMs,omitempty"`
 	Since     string          `json:"since,omitempty"`
 }
 
@@ -111,8 +113,6 @@ type PollEventsResult struct {
 	NextPollMs     int64             `json:"nextPollMs,omitempty"`
 	Meta           map[string]any    `json:"_meta,omitempty"`
 	acceptedCursor *string
-	// batchCapped is set when the batch stopped at maxPollOccurrences with more events waiting.
-	batchCapped bool
 }
 
 // StreamEventsParams are the parameters for events/stream.
@@ -122,6 +122,7 @@ type StreamEventsParams struct {
 	Arguments      json.RawMessage `json:"arguments,omitempty"`
 	Cursor         *string         `json:"cursor,omitempty"`
 	HeartbeatMs    int64           `json:"heartbeatMs,omitempty"`
+	MaxAgeMs       int64           `json:"maxAgeMs,omitempty"`
 	SubscriptionID any             `json:"-"`
 }
 
@@ -151,17 +152,27 @@ type SubscribeEventsParams struct {
 	TTLMs     int64           `json:"ttlMs,omitempty"`
 }
 
+// DeliveryStatus reports the health of webhook delivery on events/subscribe responses.
+type DeliveryStatus struct {
+	Active         bool    `json:"active"`
+	LastDeliveryAt *string `json:"lastDeliveryAt,omitempty"`
+	LastError      *string `json:"lastError"`
+	FailedSince    string  `json:"failedSince,omitempty"`
+	Throttled      bool    `json:"throttled,omitempty"`
+	RetryAfterMs   int64   `json:"retryAfterMs,omitempty"`
+}
+
 // SubscribeEventsResult is the response payload for events/subscribe.
 type SubscribeEventsResult struct {
 	mcp.ResultBase
-	ResultType          string  `json:"resultType"`
-	ID                  string  `json:"id"`
-	RefreshBefore       string  `json:"refreshBefore"`
-	Cursor              *string `json:"cursor,omitempty"`
-	Truncated           bool    `json:"truncated,omitempty"`
-	DeliveryStatus      string  `json:"deliveryStatus,omitempty"`
-	EffectiveTTLMs      int64   `json:"effectiveTtlMs,omitempty"`
-	CappedByTokenExpiry bool    `json:"cappedByTokenExpiry,omitempty"`
+	ResultType          string          `json:"resultType"`
+	ID                  string          `json:"id"`
+	RefreshBefore       string          `json:"refreshBefore"`
+	Cursor              *string         `json:"cursor,omitempty"`
+	Truncated           bool            `json:"truncated,omitempty"`
+	DeliveryStatus      *DeliveryStatus `json:"deliveryStatus,omitempty"`
+	EffectiveTTLMs      int64           `json:"effectiveTtlMs,omitempty"`
+	CappedByTokenExpiry bool            `json:"cappedByTokenExpiry,omitempty"`
 }
 
 // UnsubscribeDeliveryConfig identifies the webhook endpoint in a keyed events/unsubscribe call.
