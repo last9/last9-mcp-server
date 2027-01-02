@@ -2380,10 +2380,10 @@ func TestPrepareLogJSONQueryExpandsInAndNin(t *testing.T) {
 func TestPrepareLogJSONQuery_ENG3599RealFailingSpans(t *testing.T) {
 	t.Run("normalizes filter operator casing typos", func(t *testing.T) {
 		cases := []struct {
-			name     string
-			inputOp  string
-			wantOp   string
-			args     []interface{}
+			name    string
+			inputOp string
+			wantOp  string
+			args    []interface{}
 		}{
 			{"$notContains", "$notContains", "$notcontains", []interface{}{"Body", "sending for execution"}},
 			{"$iContains", "$iContains", "$icontains", []interface{}{"Body", "timeout"}},
