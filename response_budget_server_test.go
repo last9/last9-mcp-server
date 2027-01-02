@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
@@ -105,6 +107,67 @@ func TestResponseBudgetPagesPastOversizedDashboard(t *testing.T) {
 		}
 	}
 }
+
+// get_alert_config prints its cursor before the rules, so a page the budget
+// cut would point past the rules it dropped. Every rule must be listed once.
+func TestResponseBudgetKeepsAlertConfigPagingComplete(t *testing.T) {
+	for name, tc := range map[string]struct {
+		budget       string
+		firstRuleLen int
+	}{
+		"default budget":               {budget: "", firstRuleLen: 0},
+		"small budget":                 {budget: "2000", firstRuleLen: 0},
+		"small budget, oversized rule": {budget: "2000", firstRuleLen: 3000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(maxToolResponseBytesEnv, tc.budget)
+			rules := make([]alerting.AlertRule, 30)
+			for i := range rules {
+				rules[i] = alerting.AlertRule{
+					ID:         fmt.Sprintf("rule-%03d", i),
+					RuleName:   fmt.Sprintf("Checkout latency %03d", i),
+					Expression: "latency > 500",
+					Properties: map[string]any{"description": strings.Repeat("d", 120)},
+				}
+			}
+			rules[0].RuleName = strings.Repeat("n", max(tc.firstRuleLen, 1))
+			session := connectBudgetSession(t, "get_alert_config", func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case constants.EndpointAlertRules:
+					_ = json.NewEncoder(w).Encode(rules)
+				case constants.EndpointNotificationSettings:
+					_, _ = w.Write([]byte("[]"))
+				default:
+					http.Error(w, "not found", http.StatusNotFound)
+				}
+			})
+
+			seen := map[string]int{}
+			args := map[string]any{}
+			for page := 0; page <= len(rules); page++ {
+				text := callBudgetTool(t, session, "get_alert_config", args)
+				for _, m := range alertRuleIDLine.FindAllStringSubmatch(text, -1) {
+					seen[m[1]]++
+				}
+				m := alertCursor.FindStringSubmatch(text)
+				if m == nil {
+					break
+				}
+				args = map[string]any{"cursor": m[1]}
+			}
+			for _, rule := range rules {
+				if seen[rule.ID] != 1 {
+					t.Errorf("%s seen %d times, want once", rule.ID, seen[rule.ID])
+				}
+			}
+		})
+	}
+}
+
+var (
+	alertRuleIDLine = regexp.MustCompile(`(?m)^  ID: (\S+)$`)
+	alertCursor     = regexp.MustCompile(`cursor="([^"]+)"`)
+)
 
 // A budget too small for the _truncation envelope must not cut results into
 // unmarked, invalid JSON: it is raised to the smallest budget that fits one.
