@@ -500,11 +500,8 @@ func sanitizeLogFunction(value interface{}, path string, aliases map[string]stru
 		}
 
 		operator = telemetry.CanonicalAggregateOperator(operator, args)
-		sanitizedArgs := append([]interface{}(nil), args...)
-		if strings.TrimSuffix(operator, "_over_time") == "$quantile_exact" {
-			_, hasResult := aliases["__result__"]
-			sanitizedArgs = telemetry.DefaultQuantileExactField(sanitizedArgs, hasResult)
-		}
+		_, hasResult := aliases["__result__"]
+		sanitizedArgs := telemetry.DefaultResultOperand(operator, append([]interface{}(nil), args...), hasResult)
 		if field, i, ok := telemetry.AggregateFieldArg(operator, sanitizedArgs); ok {
 			next, err := sanitizeStageFieldRef(field, fmt.Sprintf("%s.%s[%d]", path, operator, i), aliases)
 			if err != nil {

@@ -938,15 +938,9 @@ func validateAggregateFunction(function map[string]interface{}, path string, has
 		}
 		validationFunction[canonical] = rawArgs
 	}
-	if hasResult {
-		for name, rawArgs := range validationFunction {
-			if strings.TrimSuffix(name, "_over_time") != "$quantile_exact" {
-				continue
-			}
-			if args, ok := rawArgs.([]interface{}); ok {
-				validationFunction[name] = telemetry.DefaultQuantileExactField(args, true)
-			}
-			break
+	for name, rawArgs := range validationFunction {
+		if args, ok := rawArgs.([]interface{}); ok {
+			validationFunction[name] = telemetry.DefaultResultOperand(name, args, hasResult)
 		}
 	}
 	if e := telemetry.ValidateAggregateFunction(validationFunction, path); e != nil {

@@ -140,9 +140,12 @@ func AggregateFieldArg(name string, args []interface{}) (field string, index int
 	return field, spec.fieldArg, true
 }
 
-// DefaultQuantileExactField mirrors the engine's implicit operand when an earlier stage emits __result__.
-func DefaultQuantileExactField(args []interface{}, hasResult bool) []interface{} {
-	if !hasResult || len(args) != 1 {
+// DefaultResultOperand mirrors the engine's implicit operand: when an earlier
+// stage emits __result__, an aggregate whose required field is missing reads
+// it. $count and $rate are left alone because their field is optional.
+func DefaultResultOperand(name string, args []interface{}, hasResult bool) []interface{} {
+	spec, ok := aggregateFunctions[strings.TrimSuffix(name, "_over_time")]
+	if !hasResult || !ok || spec.minArgs <= spec.fieldArg || len(args) != spec.fieldArg {
 		return args
 	}
 	return append(append([]interface{}(nil), args...), "__result__")

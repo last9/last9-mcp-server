@@ -93,7 +93,7 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 			groupedOutputs:   groupedOutputs,
 			selectedOutputs:  selectedOutputs,
 		}
-		applyImplicitQuantileExactDefault(stage, hasResult)
+		applyImplicitResultOperand(stage, hasResult)
 
 		if stageType == "aggregate" || stageType == "window_aggregate" {
 			if err := rewriteStageAggregateAliases(stage, path); err != nil {
@@ -200,19 +200,19 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 	return nil
 }
 
-func applyImplicitQuantileExactDefault(stage map[string]interface{}, hasResult bool) {
+func applyImplicitResultOperand(stage map[string]interface{}, hasResult bool) {
 	if !hasResult {
 		return
 	}
 	apply := func(function map[string]interface{}) {
 		for name, rawArgs := range function {
-			if name != "$quantile_exact" {
+			// Trace _over_time variants always take their field explicitly.
+			if strings.HasSuffix(name, "_over_time") {
 				continue
 			}
 			if args, ok := rawArgs.([]interface{}); ok {
-				function[name] = telemetry.DefaultQuantileExactField(args, true)
+				function[name] = telemetry.DefaultResultOperand(name, args, true)
 			}
-			break
 		}
 	}
 	switch stage["type"] {
