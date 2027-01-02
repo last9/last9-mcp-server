@@ -1225,19 +1225,28 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "get_flamegraph",
 		Annotations: readOnlyTool("Get Flame Graph"),
 		Description: prompts.GetFlamegraphDescription,
+		InputSchema: profiles.TraceScopedInputSchema[profiles.GetFlamegraphArgs](),
 	}, profiles.NewGetFlamegraphHandler(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_top_functions",
 		Annotations: readOnlyTool("Get Top Functions"),
 		Description: prompts.GetTopFunctionsDescription,
+		InputSchema: profiles.TraceScopedInputSchema[profiles.GetTopFunctionsArgs](),
 	}, profiles.NewGetTopFunctionsHandler(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_profile_summary",
 		Annotations: readOnlyTool("Get Profile Summary"),
 		Description: prompts.GetProfileSummaryDescription,
+		InputSchema: profiles.TraceScopedInputSchema[profiles.GetProfileSummaryArgs](),
 	}, profiles.NewGetProfileSummaryHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_profile_diff",
+		Annotations: readOnlyTool("Get Profile Diff"),
+		Description: prompts.GetProfileDiffDescription,
+	}, profiles.NewGetProfileDiffHandler(client, cfg)))
 
 	// Real User Monitoring tools
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
