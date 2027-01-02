@@ -84,3 +84,65 @@ func TestGetKubernetesWorkloadsHandler_SortsUnhealthyAndFilters(t *testing.T) {
 		t.Fatalf("expected 2 prom queries, got %d", len(queries))
 	}
 }
+
+func TestGetKubernetesWorkloadsHandler_DistinguishesMissingRestartsFromZero(t *testing.T) {
+	restartSample := func(value string) []any {
+		return []any{
+			map[string]any{"metric": map[string]string{"cluster": "c1", "namespace": "prod", "pod": "api-1"}, "value": []any{float64(1700000000), value}},
+		}
+	}
+	cases := []struct {
+		name         string
+		restarts     []any
+		wantRestarts *float64
+	}{
+		{name: "no restart sample", restarts: []any{}},
+		{name: "non-finite restart sample", restarts: restartSample("NaN")},
+		{name: "zero restart sample", restarts: restartSample("0"), wantRestarts: new(float64)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Query string `json:"query"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				w.Header().Set("Content-Type", "application/json")
+				if strings.Contains(body.Query, "kube_pod_status_phase") {
+					_ = json.NewEncoder(w).Encode([]any{
+						map[string]any{"metric": map[string]string{"cluster": "c1", "namespace": "prod", "pod": "api-1", "phase": "Running"}, "value": []any{float64(1700000000), "1"}},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(tc.restarts)
+			}))
+			defer srv.Close()
+
+			handler := NewGetKubernetesWorkloadsHandler(srv.Client(), testInfraConfig(srv.URL))
+			res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetKubernetesWorkloadsArgs{})
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+
+			var out struct {
+				Workloads []map[string]any `json:"workloads"`
+			}
+			if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if len(out.Workloads) != 1 {
+				t.Fatalf("expected 1 workload, got %+v", out.Workloads)
+			}
+			got, present := out.Workloads[0]["restarts"]
+			if tc.wantRestarts == nil {
+				if present {
+					t.Fatalf("restarts = %v, want omitted when no valid sample exists", got)
+				}
+				return
+			}
+			if !present || got != *tc.wantRestarts {
+				t.Fatalf("restarts = %v (present=%v), want %v", got, present, *tc.wantRestarts)
+			}
+		})
+	}
+}
