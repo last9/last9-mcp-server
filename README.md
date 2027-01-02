@@ -90,6 +90,16 @@ Or directly in `settings.json`:
 
 > Requires admin access to your Claude organization.
 
+### Gemini CLI
+
+Install the [Last9 Gemini CLI extension](https://geminicli.com/extensions/) (hosted remote MCP + bundled observability skills):
+
+```bash
+gemini extensions install https://github.com/last9/last9-mcp-server
+```
+
+Start `gemini` and complete OAuth when prompted.
+
 ---
 
 ## Agent Skills
