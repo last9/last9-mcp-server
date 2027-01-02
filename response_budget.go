@@ -18,8 +18,11 @@ import (
 
 const (
 	defaultMaxToolResponseBytes = 128 * 1024
-	maxToolResponseBytesEnv     = "LAST9_MCP_MAX_RESPONSE_BYTES"
-	truncationKey               = "_truncation"
+	// minMaxToolResponseBytes leaves room for the _truncation envelope or the
+	// [TRUNCATED: ...] notice, so a cut result is always marked and valid.
+	minMaxToolResponseBytes = 1024
+	maxToolResponseBytesEnv = "LAST9_MCP_MAX_RESPONSE_BYTES"
+	truncationKey           = "_truncation"
 )
 
 // TruncationMetadata describes server-side response budget enforcement.
@@ -55,6 +58,8 @@ func withResponseBudget[In, Out any](toolName string, maxBytes int, handler mcp.
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxToolResponseBytes
 	}
+	// A smaller budget could not fit the truncation marker.
+	maxBytes = max(maxBytes, minMaxToolResponseBytes)
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		result, out, err := handler(utils.WithResponseBudget(ctx, maxBytes), req, in)
 		if err != nil || result == nil || result.IsError {

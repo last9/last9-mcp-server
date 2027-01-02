@@ -106,6 +106,20 @@ func TestResponseBudgetPagesPastOversizedDashboard(t *testing.T) {
 	}
 }
 
+// A budget too small for the _truncation envelope must not cut results into
+// unmarked, invalid JSON: it is raised to the smallest budget that fits one.
+func TestResponseBudgetTinyBudgetKeepsResultsValid(t *testing.T) {
+	t.Setenv(maxToolResponseBytesEnv, "50")
+	session := connectBudgetSession(t, "get_current_time", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected upstream request %s", r.URL.Path)
+	})
+
+	text := callBudgetTool(t, session, "get_current_time", map[string]any{})
+	if !json.Valid([]byte(text)) {
+		t.Fatalf("get_current_time returned invalid JSON under a 50-byte budget: %q", text)
+	}
+}
+
 // followDashboardCursors pages list_dashboards until next_cursor runs out,
 // checking each page fits the budget, and counts every dashboard ID seen.
 func followDashboardCursors(t *testing.T, session *mcp.ClientSession, budget, total int) map[string]int {

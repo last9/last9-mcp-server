@@ -119,8 +119,8 @@ func TestResponseBudgetTruncatesJSONObjectArrayField(t *testing.T) {
 }
 
 func TestResponseBudgetTruncatesPlainTextUTF8(t *testing.T) {
-	const budget = 512
-	payload := strings.Repeat("é", 400)
+	const budget = minMaxToolResponseBytes
+	payload := strings.Repeat("é", budget)
 	handler := withResponseBudget("get_logs", budget, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: payload}},
@@ -171,6 +171,37 @@ func TestResolvedMaxToolResponseBytes(t *testing.T) {
 	t.Setenv(maxToolResponseBytesEnv, "not-a-number")
 	if got := resolvedMaxToolResponseBytes(); got != defaultMaxToolResponseBytes {
 		t.Fatalf("invalid env = %d, want %d", got, defaultMaxToolResponseBytes)
+	}
+}
+
+// The floor must leave room for the marker even with a long tool name, so a
+// cut result is always valid and says it was cut.
+func TestResponseBudgetFloorFitsTruncationMarker(t *testing.T) {
+	toolName := strings.Repeat("t", 64)
+	cases := map[string]string{
+		"json object": `{"value":"` + strings.Repeat("v", 5000) + `"}`,
+		"plain text":  strings.Repeat("plain ", 1000),
+	}
+	for name, payload := range cases {
+		t.Run(name, func(t *testing.T) {
+			handler := withResponseBudget(toolName, 50, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: payload}}}, nil, nil
+			})
+			res, _, err := handler(context.Background(), nil, struct{}{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := res.Content[0].(*mcp.TextContent).Text
+			if len(got) > minMaxToolResponseBytes {
+				t.Fatalf("got %d bytes, over the %d-byte floor", len(got), minMaxToolResponseBytes)
+			}
+			if !strings.Contains(got, truncationKey) && !strings.Contains(got, "[TRUNCATED:") {
+				t.Fatalf("cut result carries no marker: %q", got)
+			}
+			if strings.HasPrefix(payload, "{") && !json.Valid([]byte(got)) {
+				t.Fatalf("cut JSON is invalid: %q", got)
+			}
+		})
 	}
 }
 
