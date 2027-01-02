@@ -360,3 +360,46 @@ func TestExecuteSetupRunsSkillsWhenNoClientsDetected(t *testing.T) {
 		}
 	}
 }
+
+// The printed command is what users copy into a shell, so it must survive word
+// splitting and `&`/`"` in the URL and VS Code's JSON argument.
+func TestRunCommandOrDryRunPrintsShellSafeCommand(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	const serverURL = "https://app.last9.io/api/mcp?ref=cli-setup&toolsets=logs%2Ctraces"
+	for _, client := range []string{"claude-code", "vscode"} {
+		t.Run(client, func(t *testing.T) {
+			var stdout bytes.Buffer
+			var ran []string
+			env := setupEnv{
+				runCmd: func(name string, args ...string) error {
+					ran = append([]string{name}, args...)
+					return nil
+				},
+				stdout: &stdout,
+			}
+			if err := configureSetupClient(client, serverURL, true, env); err != nil {
+				t.Fatalf("%s: configureSetupClient dry-run: %v", client, err)
+			}
+			dryLine := stdout.String()
+			stdout.Reset()
+			if err := configureSetupClient(client, serverURL, false, env); err != nil {
+				t.Fatalf("%s: configureSetupClient: %v", client, err)
+			}
+			for prefix, line := range map[string]string{"[dry-run] ": dryLine, "Running: ": stdout.String()} {
+				printed, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), prefix)
+				if !ok {
+					t.Fatalf("%s: output %q lacks prefix %q", client, line, prefix)
+				}
+				out, err := exec.Command("sh", "-c", `printf '%s\n' `+printed).Output()
+				if err != nil {
+					t.Fatalf("%s: sh could not run printed command %q: %v", client, printed, err)
+				}
+				if got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"); !slices.Equal(got, ran) {
+					t.Fatalf("%s: shell splits printed %q into %q, want %q", client, printed, got, ran)
+				}
+			}
+		})
+	}
+}
