@@ -132,6 +132,7 @@ var named = map[string][]string{
 		"get_flamegraph",
 		"get_top_functions",
 		"get_profile_summary",
+		"get_profile_diff",
 	},
 	"rum": {
 		"list_rum_applications",
