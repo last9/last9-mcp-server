@@ -588,3 +588,33 @@ func TestGetTraceAttributeDeviationsHandler_Integration(t *testing.T) {
 	}
 	t.Logf("deviations endpoint accepted the split filters shape; evidence: %s", text.Text)
 }
+
+// The field policy must see operators after case normalization, or a case
+// variant such as $AND hides a restricted field from it.
+func TestDeviationFieldPolicyAppliesToCaseVariantOperators(t *testing.T) {
+	now := time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC)
+	build := func(filter map[string]interface{}) error {
+		_, err := buildDeviationAPIRequest(GetTraceAttributeDeviationsArgs{
+			ComparisonMode:     "latency",
+			ServiceName:        "checkout",
+			Environment:        "prod",
+			LatencyThresholdMs: 100,
+			Filters:            []map[string]interface{}{filter},
+		}, now)
+		return err
+	}
+	for _, logical := range []string{"$and", "$AND"} {
+		restricted := map[string]interface{}{logical: []interface{}{
+			map[string]interface{}{"$eq": []interface{}{"attributes['user.id']", "x"}},
+		}}
+		if err := build(restricted); err == nil || !strings.Contains(err.Error(), "invalid filter field") {
+			t.Fatalf("%s: want restricted field rejected, got %v", logical, err)
+		}
+		permitted := map[string]interface{}{logical: []interface{}{
+			map[string]interface{}{"$eq": []interface{}{"attributes['http.method']", "GET"}},
+		}}
+		if err := build(permitted); err != nil {
+			t.Fatalf("%s: permitted field rejected: %v", logical, err)
+		}
+	}
+}

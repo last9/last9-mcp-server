@@ -196,7 +196,12 @@ func buildDeviationAPIRequest(args GetTraceAttributeDeviationsArgs, now time.Tim
 	if mode != "latency" && mode != "errors" && mode != "time" {
 		return deviationAPIRequest{}, fmt.Errorf("comparison_mode must be latency, errors, or time")
 	}
-	for _, filter := range args.Filters {
+	for i, filter := range args.Filters {
+		// Normalize operator casing first: the policy walk only descends into
+		// canonical logical operators, so $AND would hide its operands from it.
+		if err := normalizeTraceFilterOperators(filter, fmt.Sprintf("filters[%d]", i)); err != nil {
+			return deviationAPIRequest{}, err
+		}
 		rewriteLegacyDotNotationFields(filter)
 	}
 	if err := validateDeviationFilterFields(args.Filters, "filters"); err != nil {

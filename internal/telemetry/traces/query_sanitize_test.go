@@ -1451,3 +1451,188 @@ func TestSanitizeTraceExpandsInAndNin(t *testing.T) {
 		}
 	})
 }
+
+func TestSanitizeTraceJSONQuery_ENG3599RealFailingSpans(t *testing.T) {
+	t.Run("normalizes filter operator casing typos in pipeline", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			inputOp string
+			wantOp  string
+			args    []interface{}
+		}{
+			{"$notContains", "$notContains", "$notcontains", []interface{}{"SpanName", "health"}},
+			{"$iContains", "$iContains", "$icontains", []interface{}{"SpanName", "checkout"}},
+			{"$containswords", "$containswords", "$containsWords", []interface{}{"StatusMessage", "timeout"}},
+			{"$iNotContains", "$iNotContains", "$inotcontains", []interface{}{"StatusMessage", "ok"}},
+			{"$iRegex", "$iRegex", "$iregex", []interface{}{"SpanName", "^/api/.*"}},
+			{"$notRegex", "$notRegex", "$notregex", []interface{}{"SpanName", "^/health"}},
+			{"$iNotRegex", "$iNotRegex", "$inotregex", []interface{}{"SpanName", "^/metrics"}},
+			{"$EQ", "$EQ", "$eq", []interface{}{"ServiceName", "api"}},
+			{"$notNull", "$notNull", "$neq", []interface{}{"attributes['db.statement']"}},
+			{"$EXISTS", "$EXISTS", "$neq", []interface{}{"attributes['user.id']"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				stages := []map[string]interface{}{
+					{"type": "filter", "query": map[string]interface{}{tc.inputOp: tc.args}},
+				}
+				if err := SanitizeTraceJSONQuery(stages); err != nil {
+					t.Fatalf("SanitizeTraceJSONQuery error = %v", err)
+				}
+				andList := stages[0]["query"].(map[string]interface{})["$and"].([]interface{})
+				cond := andList[0].(map[string]interface{})
+				if _, ok := cond[tc.wantOp]; !ok {
+					t.Fatalf("expected canonical operator %q, got %#v", tc.wantOp, cond)
+				}
+			})
+		}
+	})
+
+	t.Run("normalizes logical and $in/$nin casing in pipeline and filter conditions", func(t *testing.T) {
+		stages := []map[string]interface{}{
+			{
+				"type": "filter",
+				"query": map[string]interface{}{
+					"$AND": []interface{}{
+						map[string]interface{}{"$IN": []interface{}{"ServiceName", []interface{}{"api", "web"}}},
+						map[string]interface{}{"$OR": []interface{}{
+							map[string]interface{}{"$notContains": []interface{}{"SpanName", "health"}},
+							map[string]interface{}{"$NOT": []interface{}{map[string]interface{}{"$EQ": []interface{}{"StatusCode", "STATUS_CODE_OK"}}}},
+						}},
+					},
+				},
+			},
+		}
+		if err := SanitizeTraceJSONQuery(stages); err != nil {
+			t.Fatalf("SanitizeTraceJSONQuery error = %v", err)
+		}
+		andList := stages[0]["query"].(map[string]interface{})["$and"].([]interface{})
+		if len(andList) != 2 {
+			t.Fatalf("expected 2 $and conditions, got %#v", andList)
+		}
+		if _, ok := andList[0].(map[string]interface{})["$or"]; !ok {
+			t.Fatalf("expected $IN to expand to $or, got %#v", andList[0])
+		}
+
+		conds, err := SanitizeTraceFilterConditions([]map[string]interface{}{
+			{"$notContains": []interface{}{"SpanName", "health"}},
+			{"$EXISTS": []interface{}{"attributes['db.system']"}},
+		}, "filters")
+		if err != nil {
+			t.Fatalf("SanitizeTraceFilterConditions error = %v", err)
+		}
+		if _, ok := conds[0]["$notcontains"]; !ok {
+			t.Fatalf("expected $notcontains, got %#v", conds[0])
+		}
+		if _, ok := conds[1]["$neq"]; !ok {
+			t.Fatalf("expected $neq from $EXISTS, got %#v", conds[1])
+		}
+	})
+
+	t.Run("rejects colliding case-variant operators", func(t *testing.T) {
+		err := SanitizeTraceJSONQuery([]map[string]interface{}{
+			{"type": "filter", "query": map[string]interface{}{
+				"$notContains": []interface{}{"SpanName", "a"},
+				"$notcontains": []interface{}{"SpanName", "b"},
+			}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "conflicting filter operators") {
+			t.Fatalf("expected conflicting filter operators error, got %v", err)
+		}
+	})
+
+	t.Run("rejects empty logical operators locally", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			query    map[string]interface{}
+			wantPath string
+		}{
+			{"empty $and", map[string]interface{}{"$and": []interface{}{}}, "tracejson_query[0].query.$and"},
+			{"empty $or", map[string]interface{}{"$or": []interface{}{}}, "tracejson_query[0].query.$or"},
+			{"empty $not array", map[string]interface{}{"$not": []interface{}{}}, "tracejson_query[0].query.$not"},
+			{"empty $not map", map[string]interface{}{"$not": map[string]interface{}{}}, "tracejson_query[0].query.$not"},
+			{"nested empty $or", map[string]interface{}{"$and": []interface{}{
+				map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}},
+				map[string]interface{}{"$or": []interface{}{}},
+			}}, "tracejson_query[0].query.$and[1].$or"},
+			{"non-array $and", map[string]interface{}{"$and": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}, "tracejson_query[0].query.$and"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				err := SanitizeTraceJSONQuery([]map[string]interface{}{{"type": "filter", "query": tc.query}})
+				if err == nil {
+					t.Fatalf("expected error for %s, got nil", tc.name)
+				}
+				var pipeErr *tracePipelineError
+				if !errors.As(err, &pipeErr) {
+					t.Fatalf("expected tracePipelineError, got %T: %v", err, err)
+				}
+				if pipeErr.Path() != tc.wantPath {
+					t.Fatalf("path = %q, want %q (err=%v)", pipeErr.Path(), tc.wantPath, err)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects invalid regexes including real span pattern and mistyped $iRegex", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			stage    map[string]interface{}
+			wantPath string
+		}{
+			{
+				name:     "unclosed paren in regexp parse",
+				stage:    map[string]interface{}{"type": "parse", "parser": "regexp", "pattern": `VALUES ('(?P<o>[0-9a-f-]{36})'`},
+				wantPath: "tracejson_query[0].pattern",
+			},
+			{
+				name:     "unclosed paren in mistyped $iRegex",
+				stage:    map[string]interface{}{"type": "filter", "query": map[string]interface{}{"$iRegex": []interface{}{"SpanName", `VALUES ('(?P<o>[0-9a-f-]{36})'`}}},
+				wantPath: "tracejson_query[0].query.$iregex[1]",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				err := SanitizeTraceJSONQuery([]map[string]interface{}{tc.stage})
+				if err == nil || !strings.Contains(err.Error(), tc.wantPath) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantPath, err)
+				}
+			})
+		}
+	})
+
+	t.Run("regexp parse labels alignment with backend", func(t *testing.T) {
+		redundant := []map[string]interface{}{
+			{"type": "parse", "parser": "regexp", "pattern": `(?P<acct>\w+) pid=(\d+)`, "labels": map[string]interface{}{"acct": "acct"}},
+		}
+		if err := SanitizeTraceJSONQuery(redundant); err != nil {
+			t.Fatalf("unexpected error for redundant labels: %v", err)
+		}
+		if _, hasLabels := redundant[0]["labels"]; hasLabels {
+			t.Fatalf("expected redundant labels to be stripped, got %#v", redundant[0]["labels"])
+		}
+
+		positional := []map[string]interface{}{
+			{"type": "parse", "parser": "regexp", "pattern": `(?P<acct>\w+) pid=(\d+)`, "labels": map[string]interface{}{"$1": "pid"}},
+		}
+		if err := SanitizeTraceJSONQuery(positional); err != nil {
+			t.Fatalf("unexpected error for $1 label: %v", err)
+		}
+		if positional[0]["labels"].(map[string]interface{})["$1"] != "pid" {
+			t.Fatalf("expected $1 label preserved, got %#v", positional[0]["labels"])
+		}
+
+		for _, badLabels := range []map[string]interface{}{
+			{"pid": "$1"},
+			{"$0": "pid"},
+			{"$acct": "acct"},
+			{"": "acct"},
+			{"": "acct", "$1": "pid"},
+		} {
+			err := SanitizeTraceJSONQuery([]map[string]interface{}{
+				{"type": "parse", "parser": "regexp", "pattern": `(?P<acct>\w+) pid=(\d+)`, "labels": badLabels},
+			})
+			if err == nil || !strings.Contains(err.Error(), "omit labels") {
+				t.Fatalf("expected rejection for %#v, got %v", badLabels, err)
+			}
+		}
+	})
+}
