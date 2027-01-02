@@ -165,6 +165,21 @@ func TestWithTimestampISOPreservesStructuredContentAndErrors(t *testing.T) {
 	}
 }
 
+func TestAttachTimestampISOPreservesKeyOrderAndText(t *testing.T) {
+	raw := `{"zeta":9007199254740993,"message":"a<b && c>d","timestamp":1755273600,"alpha":{"to":1755277200,"note":"x"}}`
+	want := `{"zeta":9007199254740993,"message":"a<b && c>d","timestamp":1755273600,"alpha":{"to":1755277200,"note":"x","to_iso":"2025-08-15T17:00:00Z"},"timestamp_iso":"2025-08-15T16:00:00Z"}`
+	if got := attachTimestampISO(raw); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestAttachTimestampISOLeavesTrailingDataUnchanged(t *testing.T) {
+	raw := `{"timestamp":1755273600} {"timestamp":1755273600}`
+	if got := attachTimestampISO(raw); got != raw {
+		t.Fatalf("got %q, want unchanged", got)
+	}
+}
+
 func TestWithTimestampISOKeepsResultWithinBudget(t *testing.T) {
 	point := `["1787012100000000000","` + strings.Repeat("x", 60) + `"]`
 	handlerFor := func(points int) mcp.ToolHandlerFor[struct{}, any] {

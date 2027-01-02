@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -71,6 +74,9 @@ func fitsTimestampISOBudget(result *mcp.CallToolResult) bool {
 	return err == nil && len(encoded)+sdkResultOverheadBytes <= maxTimestampISOResultBytes
 }
 
+// attachTimestampISO returns raw with sidecars added, or raw unchanged when it
+// is not exactly one JSON value or has nothing to enrich. Keys keep their
+// order and strings are not HTML-escaped, so only the sidecars are new.
 func attachTimestampISO(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
@@ -78,67 +84,159 @@ func attachTimestampISO(raw string) string {
 	}
 	dec := json.NewDecoder(strings.NewReader(trimmed))
 	dec.UseNumber()
-	var parsed any
-	if err := dec.Decode(&parsed); err != nil {
+	parsed, err := decodeOrderedJSON(dec, 0)
+	if err != nil {
 		return raw
 	}
-	if !attachTimestampISONode(parsed, 0) {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return raw
 	}
-	encoded, err := json.Marshal(parsed)
+	if !attachTimestampISONode(parsed) {
+		return raw
+	}
+	encoded, err := encodeJSONNoEscape(parsed)
 	if err != nil {
 		return raw
 	}
 	return string(encoded)
 }
 
-func attachTimestampISONode(node any, depth int) bool {
-	if depth > maxTimestampDepth {
-		return false
+// jsonObject is a decoded JSON object that keeps its key order.
+type jsonObject struct {
+	keys   []string
+	values map[string]any
+}
+
+func (o *jsonObject) has(key string) bool {
+	_, ok := o.values[key]
+	return ok
+}
+
+func (o *jsonObject) set(key string, value any) {
+	if !o.has(key) {
+		o.keys = append(o.keys, key)
 	}
+	o.values[key] = value
+}
+
+func (o *jsonObject) MarshalJSON() ([]byte, error) {
+	buf := []byte{'{'}
+	for i, key := range o.keys {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		k, err := encodeJSONNoEscape(key)
+		if err != nil {
+			return nil, err
+		}
+		v, err := encodeJSONNoEscape(o.values[key])
+		if err != nil {
+			return nil, err
+		}
+		buf = append(append(append(buf, k...), ':'), v...)
+	}
+	return append(buf, '}'), nil
+}
+
+func encodeJSONNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
+}
+
+var errTimestampJSONTooDeep = errors.New("json nested too deeply for timestamp sidecars")
+
+// decodeOrderedJSON decodes one value with objects as *jsonObject and numbers
+// as json.Number (the decoder must have UseNumber set).
+func decodeOrderedJSON(dec *json.Decoder, depth int) (any, error) {
+	if depth > maxTimestampDepth {
+		return nil, errTimestampJSONTooDeep
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch tok {
+	case json.Delim('{'):
+		obj := &jsonObject{values: make(map[string]any)}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			val, err := decodeOrderedJSON(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			obj.set(keyTok.(string), val)
+		}
+		_, err = dec.Token()
+		return obj, err
+	case json.Delim('['):
+		arr := []any{}
+		for dec.More() {
+			val, err := decodeOrderedJSON(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, val)
+		}
+		_, err = dec.Token()
+		return arr, err
+	default:
+		return tok, nil
+	}
+}
+
+// attachTimestampISONode adds sidecars in place. decodeOrderedJSON already
+// bounds the depth, so the walk needs no limit of its own.
+func attachTimestampISONode(node any) bool {
 	changed := false
 	switch v := node.(type) {
-	case map[string]any:
-		for key, val := range v {
+	case *jsonObject:
+		// Walk a snapshot of the keys: sidecars appended below are not revisited.
+		keys := append([]string(nil), v.keys...)
+		for _, key := range keys {
 			isoKey, isTSField := timestampFieldISOKeys[key]
-			if !isTSField {
+			if !isTSField || v.has(isoKey) {
 				continue
 			}
-			if _, exists := v[isoKey]; exists {
-				continue
-			}
-			if iso, ok := unixNumberToISO(val); ok {
-				v[isoKey] = iso
+			if iso, ok := unixNumberToISO(v.values[key]); ok {
+				v.set(isoKey, iso)
 				changed = true
 			}
 		}
-		if _, hasISO := v["timestamp_iso"]; !hasISO {
-			if pair, ok := v["value"].([]any); ok {
+		if !v.has("timestamp_iso") {
+			if pair, ok := v.values["value"].([]any); ok {
 				if iso, ok := samplePairToISO(pair); ok {
-					v["timestamp_iso"] = iso
+					v.set("timestamp_iso", iso)
 					changed = true
 				}
 			}
 		}
-		if _, hasISO := v["timestamp_iso"]; !hasISO {
-			if pairs, ok := v["values"].([]any); ok && len(pairs) > 0 {
+		if !v.has("timestamp_iso") {
+			if pairs, ok := v.values["values"].([]any); ok && len(pairs) > 0 {
 				if timestamps, ok := samplePairsToISO(pairs); ok {
-					v["timestamp_iso"] = timestamps
+					v.set("timestamp_iso", timestamps)
 					changed = true
 				}
 			}
 		}
-		for key, val := range v {
+		for _, key := range keys {
 			if strings.HasSuffix(key, "_iso") {
 				continue
 			}
-			if attachTimestampISONode(val, depth+1) {
+			if attachTimestampISONode(v.values[key]) {
 				changed = true
 			}
 		}
 	case []any:
 		for _, elem := range v {
-			if attachTimestampISONode(elem, depth+1) {
+			if attachTimestampISONode(elem) {
 				changed = true
 			}
 		}
