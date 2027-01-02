@@ -165,9 +165,19 @@ func TestWithTimestampISOPreservesStructuredContentAndErrors(t *testing.T) {
 	}
 }
 
-func TestAttachTimestampISOPreservesKeyOrderAndText(t *testing.T) {
+func TestAttachTimestampISOPreservesKeyOrderAndValues(t *testing.T) {
 	raw := `{"zeta":9007199254740993,"message":"a<b && c>d","timestamp":1755273600,"alpha":{"to":1755277200,"note":"x"}}`
 	want := `{"zeta":9007199254740993,"message":"a<b && c>d","timestamp":1755273600,"alpha":{"to":1755277200,"note":"x","to_iso":"2025-08-15T17:00:00Z"},"timestamp_iso":"2025-08-15T16:00:00Z"}`
+	if got := attachTimestampISO(raw); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+// Enriched text is re-encoded: values survive, but whitespace and escapes
+// take their compact, unescaped form.
+func TestAttachTimestampISOReencodesWhitespaceAndEscapes(t *testing.T) {
+	raw := "{ \"timestamp\": 1700000000, \"message\": \"\\u003cok\\u003e\" }"
+	want := `{"timestamp":1700000000,"message":"<ok>","timestamp_iso":"2023-11-14T22:13:20Z"}`
 	if got := attachTimestampISO(raw); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}

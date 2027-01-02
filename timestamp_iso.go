@@ -94,8 +94,10 @@ func fitsTimestampISOBudget(result *mcp.CallToolResult) bool {
 }
 
 // attachTimestampISO returns raw with sidecars added, or raw unchanged when it
-// is not exactly one JSON value or has nothing to enrich. Keys keep their
-// order and strings are not HTML-escaped, so only the sidecars are new.
+// is not exactly one JSON value or has nothing to enrich. Enriched text is
+// re-encoded as compact JSON: keys keep their order and every value is
+// unchanged, but whitespace is dropped and string escapes are rewritten
+// (without HTML escaping).
 func attachTimestampISO(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
