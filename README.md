@@ -96,6 +96,18 @@ Or directly in `settings.json`:
 
 Click **Add to Kiro** to add the hosted Last9 MCP server, then complete OAuth in your browser.
 
+Or directly in `.kiro/settings/mcp.json` (workspace) or `~/.kiro/settings/mcp.json` (user):
+
+```json
+{
+  "mcpServers": {
+    "last9": {
+      "url": "https://app.last9.io/api/mcp"
+    }
+  }
+}
+```
+
 ---
 
 ## Agent Skills
