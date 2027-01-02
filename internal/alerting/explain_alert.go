@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -123,7 +124,8 @@ func collectExplainAlertBundle(ctx context.Context, deps explainAlertDeps) map[s
 	// sibling exclusion knows the normalized rule_id even when called by name.
 	ruleState, stateWarnings := fetchExplainRuleState(ctx, deps)
 	addWarnings(stateWarnings...)
-	targetIDs, firingSec := extractRuleFiringContext(ruleState, deps.args.RuleID, deps.endSec)
+	targetIDs, firingSec, firingWarnings := extractRuleFiringContext(ruleState, deps.args.RuleID, deps.endSec)
+	addWarnings(firingWarnings...)
 
 	wg.Add(2)
 	go func() {
@@ -198,17 +200,17 @@ func collectExplainAlertBundle(ctx context.Context, deps explainAlertDeps) map[s
 
 // extractRuleFiringContext reads get_alert_rule_state output, keyed by rule ID.
 // rule_name is a regex filter, so every matched rule is a target, not a sibling.
-func extractRuleFiringContext(ruleState any, fallbackRuleID string, fallbackEnd int64) (map[string]bool, int64) {
+// The firing time is the start of the most recent episode across matched rules.
+func extractRuleFiringContext(ruleState any, fallbackRuleID string, fallbackEnd int64) (map[string]bool, int64, []string) {
 	targetIDs := map[string]bool{}
 	if id := strings.TrimSpace(fallbackRuleID); id != "" {
 		targetIDs[id] = true
 	}
-	firingSec := fallbackEnd
 	m, ok := ruleState.(map[string]any)
 	if !ok {
-		return targetIDs, firingSec
+		return targetIDs, fallbackEnd, nil
 	}
-	var earliestFiring int64
+	var latest firingEpisode
 	for key, val := range m {
 		entries, ok := val.([]any)
 		if !ok {
@@ -217,25 +219,60 @@ func extractRuleFiringContext(ruleState any, fallbackRuleID string, fallbackEnd 
 		if id := strings.TrimSpace(key); id != "" {
 			targetIDs[id] = true
 		}
-		for _, item := range entries {
-			sample, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			firingVal, _ := sample["is_firing"].(float64)
-			tsVal, _ := sample["timestamp"].(float64)
-			if firingVal > 0 && tsVal > 0 {
-				ts := int64(tsVal)
-				if earliestFiring == 0 || ts < earliestFiring {
-					earliestFiring = ts
-				}
-			}
+		if ep, ok := latestFiringEpisode(entries); ok && ep.start > latest.start {
+			latest = ep
 		}
 	}
-	if earliestFiring > 0 {
-		firingSec = earliestFiring
+	if latest.start == 0 {
+		return targetIDs, fallbackEnd, nil
 	}
-	return targetIDs, firingSec
+	var warnings []string
+	if !latest.bounded {
+		warnings = append(warnings, fmt.Sprintf("change_events: firing episode was already active at the first sample (%s) and may have started earlier; widen start_time_iso to find its start", formatUnixUTC(latest.start)))
+	}
+	return targetIDs, latest.start, warnings
+}
+
+type firingEpisode struct {
+	start int64
+	// bounded is true when a non-firing sample precedes start, so start is the
+	// transition into firing rather than the first sample observed.
+	bounded bool
+}
+
+// latestFiringEpisode finds the last run of firing samples in one rule's history.
+func latestFiringEpisode(entries []any) (firingEpisode, bool) {
+	type point struct {
+		ts     int64
+		firing bool
+	}
+	points := make([]point, 0, len(entries))
+	for _, item := range entries {
+		sample, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		tsVal, _ := sample["timestamp"].(float64)
+		if tsVal <= 0 {
+			continue
+		}
+		firingVal, _ := sample["is_firing"].(float64)
+		points = append(points, point{ts: int64(tsVal), firing: firingVal > 0})
+	}
+	sort.Slice(points, func(i, j int) bool { return points[i].ts < points[j].ts })
+
+	last := len(points) - 1
+	for last >= 0 && !points[last].firing {
+		last--
+	}
+	if last < 0 {
+		return firingEpisode{}, false
+	}
+	first := last
+	for first > 0 && points[first-1].firing {
+		first--
+	}
+	return firingEpisode{start: points[first].ts, bounded: first > 0}, true
 }
 
 func fetchExplainRuleState(ctx context.Context, deps explainAlertDeps) (any, []string) {
