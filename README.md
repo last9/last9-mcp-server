@@ -90,6 +90,12 @@ Or directly in `settings.json`:
 
 > Requires admin access to your Claude organization.
 
+### Kiro
+
+[![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=last9&config=%7B%22url%22%3A%22https%3A%2F%2Fapp.last9.io%2Fapi%2Fmcp%3Fref%3Dkiro%22%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%7D)
+
+Click **Add to Kiro** to add the hosted Last9 MCP server, then complete OAuth in your browser.
+
 ---
 
 ## Agent Skills
@@ -1470,6 +1476,11 @@ See the [official publishing guide](https://modelcontextprotocol.io/registry/git
 for publisher installation and verification. Registry metadata does not replace
 hosted OAuth, tenant authorization, or client-specific marketplace review.
 
+## Support & Privacy
+
+- **Support:** [support@last9.io](mailto:support@last9.io) or [Last9 MCP Docs](https://last9.io/docs/ai/mcp/)
+- **Privacy Policy:** [https://last9.io/privacy/](https://last9.io/privacy/)
+
 ---
 
-[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/last9-last9-mcp-server-badge.png)](https://mseep.ai/app/last9-last9-mcp-server)
+[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/last9-last9-mcp-server-badge.png)](https://mseep.ai/app/last9-mcp-server)
