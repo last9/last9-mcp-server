@@ -115,10 +115,19 @@ func NewGetProfileDiffHandler(client *http.Client, cfg models.Config) func(conte
 		baseTotal := getProfileTotalSamples(baseFns)
 		compTotal := getProfileTotalSamples(compFns)
 
-		diffs := computeFunctionDiffs(baseFns, compFns, topN)
-		summary := buildDiffSummaryText(filters.Service, string(filters.ProfileType), diffs, baseTotal, compTotal)
+		// Shares are undefined for a window without samples; diffing against
+		// one would report every function as a 100 pp shift.
+		noData := emptyDiffWindows(baseTotal, compTotal)
+		diffs := []DiffFunction{}
+		var summary string
+		if len(noData) > 0 {
+			summary = fmt.Sprintf("No %s profile samples found for %q in the %s; shares can't be compared.", filters.ProfileType, filters.Service, describeWindows(noData))
+		} else {
+			diffs = computeFunctionDiffs(baseFns, compFns, topN)
+			summary = buildDiffSummaryText(filters.Service, string(filters.ProfileType), diffs, baseTotal, compTotal)
+		}
 
-		result, err := jsonResult(map[string]any{
+		response := map[string]any{
 			"service":          filters.Service,
 			"profile_type":     string(filters.ProfileType),
 			"baseline_start":   baseStart.UTC().Format(time.RFC3339),
@@ -130,7 +139,11 @@ func NewGetProfileDiffHandler(client *http.Client, cfg models.Config) func(conte
 			"truncated":        len(baseRows) >= rowLimit || len(compRows) >= rowLimit,
 			"summary":          summary,
 			"functions":        diffs,
-		})
+		}
+		if len(noData) > 0 {
+			response["no_data_windows"] = noData
+		}
+		result, err := jsonResult(response)
 		return withProfilesLink(result, cfg, profilesLinkInput{Start: compStart, End: compEnd, Filters: filters, RawProfileType: args.ProfileType, Tab: profileTabTopFunctions}), nil, err
 	}
 }
@@ -191,10 +204,26 @@ func computeFunctionDiffs(baseFns, compFns []TopFunction, topN int) []DiffFuncti
 	return out
 }
 
-func buildDiffSummaryText(service, profileType string, diffs []DiffFunction, baseTotal, compTotal float64) string {
-	if len(diffs) == 0 {
-		return fmt.Sprintf("No %s profile samples found for %q in either window.", profileType, service)
+func emptyDiffWindows(baseTotal, compTotal float64) []string {
+	var windows []string
+	if baseTotal <= 0 {
+		windows = append(windows, "baseline")
 	}
+	if compTotal <= 0 {
+		windows = append(windows, "comparison")
+	}
+	return windows
+}
+
+func describeWindows(windows []string) string {
+	if len(windows) == 1 {
+		return windows[0] + " window"
+	}
+	return strings.Join(windows, " and ") + " windows"
+}
+
+// buildDiffSummaryText expects diffs from two windows that both have samples.
+func buildDiffSummaryText(service, profileType string, diffs []DiffFunction, baseTotal, compTotal float64) string {
 	top := diffs[0]
 	direction := "increased"
 	if top.DeltaPct < 0 {
