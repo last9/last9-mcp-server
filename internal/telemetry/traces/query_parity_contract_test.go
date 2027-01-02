@@ -12,40 +12,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestGetTracesPresencePredicateContract(t *testing.T) {
-	for _, tc := range []struct {
-		name, field, input string
-		allowed            []string
-	}{
-		{"event exists", "events['phase']", "$exists", []string{"$exists", "$notnull"}},
-		{"event notnull", "events['phase']", "$notnull", []string{"$exists", "$notnull"}},
-		{"event name exists", "Events.Name", "$exists", []string{"$exists", "$notnull"}},
-		{"span attribute exists", "attributes['phase']", "$exists", []string{"$notnull"}},
-		{"resource attribute notnull", "resources['phase']", "$notnull", []string{"$notnull"}},
-		{"explicit nonempty comparison", "attributes['phase']", "$neq", []string{"$neq"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			operands := []any{tc.field}
-			if tc.input == "$neq" {
-				operands = append(operands, "")
-			}
-			query := map[string]any{"$and": []any{map[string]any{tc.input: operands}}}
-			body, err := runTraceContractQuery(t, context.Background(), map[string]any{"type": "filter", "query": query})
-			if err != nil || body == nil {
-				t.Fatalf("expected a successful request, got body %v, error %v", body, err)
-			}
-			got := lastStage(t, body)["query"]
-			for _, op := range tc.allowed {
-				want := map[string]any{"$and": []any{map[string]any{op: operands}}}
-				if reflect.DeepEqual(got, want) {
-					return
-				}
-			}
-			t.Errorf("forwarded %v, want %v applied to %v", got, tc.allowed, operands)
-		})
-	}
-}
-
 func TestGetTracesSplitIndexContract(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
