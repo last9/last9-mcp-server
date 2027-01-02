@@ -161,10 +161,28 @@ func resolveDiffWindow(label, startISO, endISO string) (time.Time, time.Time, er
 	if strings.TrimSpace(startISO) == "" || strings.TrimSpace(endISO) == "" {
 		return time.Time{}, time.Time{}, fmt.Errorf("%s_start_time_iso and %s_end_time_iso are required", label, label)
 	}
-	return utils.GetTimeRange(map[string]any{
-		"start_time_iso": startISO,
-		"end_time_iso":   endISO,
-	}, DefaultLookbackMinutes)
+	// Parse here rather than via utils.GetTimeRange: its errors name the
+	// generic start_time_iso/end_time_iso, not which window is wrong.
+	start, err := parseDiffTimestamp(label+"_start_time_iso", startISO)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	end, err := parseDiffTimestamp(label+"_end_time_iso", endISO)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if start.After(end) {
+		return time.Time{}, time.Time{}, fmt.Errorf("%s window: %s_start_time_iso must be before %s_end_time_iso; swap the timestamps", label, label, label)
+	}
+	return start, end, nil
+}
+
+func parseDiffTimestamp(argName, value string) (time.Time, error) {
+	t, err := utils.ParseToolTimestamp(value)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid %s %q; use RFC3339 like 2026-02-09T15:04:05Z", argName, value)
+	}
+	return t, nil
 }
 
 func computeFunctionDiffs(baseFns, compFns []TopFunction, topN int) []DiffFunction {
