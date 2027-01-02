@@ -63,6 +63,23 @@ func GetAlertsInputSchema() *jsonschema.Schema {
 	return schema
 }
 
+func GetAlertsOutputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[AlertsResponse](nil)
+	if err != nil {
+		panic(fmt.Sprintf("get_alerts output schema: %v", err))
+	}
+	rule := schema.Properties["alert_rules"].Items
+	// The rule-level claim keeps its published typed schema. The scoped claim
+	// locations stay opaque so each tools/list does not inline the same backend
+	// metadata again at every claim location.
+	claimObject := func() *jsonschema.Schema {
+		return &jsonschema.Schema{Types: []string{"object", "null"}}
+	}
+	rule.Properties["alerts"].Items.Properties["claim"] = claimObject()
+	rule.Properties["claim_summary"] = claimObject()
+	return schema
+}
+
 func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetAlertsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetAlertsArgs) (*mcp.CallToolResult, any, error) {
 		if args.Limit != nil && *args.Limit < 1 {
@@ -216,6 +233,15 @@ func formatGetAlertsResponse(req *mcp.CallToolRequest, alertsResp AlertsResponse
 			}
 		}
 
+		if rule.ClaimSummary != nil {
+			cs := rule.ClaimSummary
+			fmt.Fprintf(&sb, "  Acknowledgement: %d/%d firing acknowledged, %d unacknowledged", cs.AcknowledgedCount, cs.FiringCount, cs.UnacknowledgedCount)
+			if cs.NewSinceLastAckCount > 0 {
+				fmt.Fprintf(&sb, " (%d new since last ack)", cs.NewSinceLastAckCount)
+			}
+			sb.WriteByte('\n')
+		}
+
 		if rule.Claim != nil {
 			writeAlertClaim(&sb, req, rule.Claim)
 		}
@@ -237,6 +263,10 @@ func formatGetAlertsResponse(req *mcp.CallToolRequest, alertsResp AlertsResponse
 				}
 				fmt.Fprintf(&sb, "      Current Value: %.4f\n", alert.CurrentValue)
 				fmt.Fprintf(&sb, "      Metric Degradation: %.4f\n", alert.MetricDegradation)
+
+				if alert.Claim != nil {
+					writeInstanceClaim(&sb, req, alert.Claim)
+				}
 
 				if len(alert.GroupLabels) > 0 {
 					sb.WriteString("      Group Labels:\n")
@@ -309,6 +339,49 @@ func writeAlertClaim(sb *strings.Builder, req *mcp.CallToolRequest, c *AlertClai
 			fmt.Fprintf(sb, "    Muted Until Local: %s\n", local)
 		}
 	}
+	if c.ExpiresAt > 0 {
+		fmt.Fprintf(sb, "    Expires At: %s\n", time.Unix(c.ExpiresAt, 0).UTC().Format(layout))
+	}
+	if c.Note != "" {
+		fmt.Fprintf(sb, "    Note: %s\n", c.Note)
+	}
+}
+
+func writeInstanceClaim(sb *strings.Builder, req *mcp.CallToolRequest, c *AlertClaim) {
+	const layout = "2006-01-02 15:04:05 UTC"
+	owner := c.OwnerName
+	if owner == "" {
+		owner = c.OwnerEmail
+	}
+	if owner == "" {
+		owner = c.OwnerUserID
+	}
+	fmt.Fprintf(sb, "      Claim: %s", owner)
+	var details []string
+	if c.ClaimedAt > 0 {
+		claimedAt := time.Unix(c.ClaimedAt, 0)
+		details = append(details, "claimed "+claimedAt.UTC().Format(layout))
+		if local := utils.ProjectedTime(req, claimedAt); local != "" {
+			details = append(details, "claimed local "+local)
+		}
+	}
+	if c.ExpiresAt > 0 {
+		details = append(details, "expires "+time.Unix(c.ExpiresAt, 0).UTC().Format(layout))
+	}
+	if c.MutedUntil > 0 {
+		mutedUntil := time.Unix(c.MutedUntil, 0)
+		details = append(details, "muted until "+mutedUntil.UTC().Format(layout))
+		if local := utils.ProjectedTime(req, mutedUntil); local != "" {
+			details = append(details, "muted until local "+local)
+		}
+	}
+	if len(details) > 0 {
+		fmt.Fprintf(sb, " (%s)", strings.Join(details, ", "))
+	}
+	if c.Note != "" {
+		fmt.Fprintf(sb, " — %s", c.Note)
+	}
+	sb.WriteByte('\n')
 }
 
 type alertTimeWindow struct {
