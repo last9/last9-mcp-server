@@ -210,3 +210,59 @@ func TestGetHostsHandler_LinksCarryHostDetailParams(t *testing.T) {
 		t.Fatalf("host link misses detail params: %s", out.Hosts[0].URL)
 	}
 }
+
+// Hosts with equal CPU and hostname order by cluster, then instance, so the
+// order doesn't follow map iteration.
+func TestGetHostsHandler_BreaksCPUTiesByClusterThenInstance(t *testing.T) {
+	series := func(cluster, instance, value string) map[string]any {
+		metric := map[string]string{"instance": instance, "cluster": cluster, "nodename": "node"}
+		return map[string]any{"metric": metric, "value": []any{float64(1700000000), value}}
+	}
+	all := func(value string) []any {
+		return []any{
+			series("b", "10.0.0.1:9100", value),
+			series("a", "10.0.0.2:9100", value),
+			series("a", "10.0.0.1:9100", value),
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body.Query, "node_uname_info") {
+			_ = json.NewEncoder(w).Encode(all("1"))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(all("50"))
+	}))
+	defer srv.Close()
+
+	handler := NewGetHostsHandler(srv.Client(), testInfraConfig(srv.URL))
+	want := []struct{ cluster, instance string }{
+		{"a", "10.0.0.1:9100"},
+		{"a", "10.0.0.2:9100"},
+		{"b", "10.0.0.1:9100"},
+	}
+	for i := range 20 {
+		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetHostsArgs{})
+		if err != nil {
+			t.Fatalf("handler error: %v", err)
+		}
+		var out struct {
+			Hosts []HostSummary `json:"hosts"`
+		}
+		if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if len(out.Hosts) != len(want) {
+			t.Fatalf("expected %d hosts, got %+v", len(want), out.Hosts)
+		}
+		for j, w := range want {
+			if h := out.Hosts[j]; h.Cluster != w.cluster || h.Instance != w.instance {
+				t.Fatalf("call %d: hosts[%d] = %s/%s, want %s/%s", i, j, h.Cluster, h.Instance, w.cluster, w.instance)
+			}
+		}
+	}
+}
