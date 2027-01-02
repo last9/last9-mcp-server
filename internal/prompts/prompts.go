@@ -363,6 +363,9 @@ var GetTopFunctionsDescription string
 //go:embed descriptions/get_profile_summary.md
 var GetProfileSummaryDescription string
 
+//go:embed descriptions/get_profile_diff.md
+var GetProfileDiffDescription string
+
 //go:embed descriptions/list_rum_applications.md
 var ListRUMApplicationsDescription string
 

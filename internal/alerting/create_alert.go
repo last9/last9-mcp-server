@@ -34,6 +34,11 @@ func NewCreateAlertHandler(client *http.Client, cfg models.Config) func(context.
 		}
 		ctx, cancel := newAlertWriteContext(ctx)
 		defer cancel()
+		unlock, err := lockAlertRuleName(ctx, args.EntityID, args.AlertRule.RuleName)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer unlock()
 		api := last9api.NewClient(client, cfg)
 		lookupCtx, cancelLookup := newAlertWriteLookupContext(ctx)
 		if refusal, err := refuseChartDerivedKPI(lookupCtx, api, requestSession(req), args); refusal != nil || err != nil {
