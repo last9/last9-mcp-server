@@ -93,13 +93,15 @@ func fitsTimestampISOBudget(result *mcp.CallToolResult) bool {
 	return err == nil && len(encoded)+sdkResultOverheadBytes <= maxTimestampISOResultBytes
 }
 
-// attachTimestampISO returns raw with sidecars added, or raw unchanged when it
-// is not exactly one JSON value or has nothing to enrich. Enriched text is
-// re-encoded as compact JSON: keys keep their order and every value is
-// unchanged, but whitespace is dropped and string escapes are rewritten
-// (without HTML escaping).
+// attachTimestampISO returns raw with sidecars added, or unchanged unless it is
+// one JSON value with something to enrich. The value is re-encoded compactly in
+// key order, keeping surrounding whitespace; string escapes are rewritten.
 func attachTimestampISO(raw string) string {
-	trimmed := strings.TrimSpace(raw)
+	const jsonWhitespace = " \t\r\n"
+	trimmed := strings.TrimLeft(raw, jsonWhitespace)
+	leading := raw[:len(raw)-len(trimmed)]
+	trimmed = strings.TrimRight(trimmed, jsonWhitespace)
+	trailing := raw[len(leading)+len(trimmed):]
 	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
 		return raw
 	}
@@ -119,7 +121,7 @@ func attachTimestampISO(raw string) string {
 	if err != nil {
 		return raw
 	}
-	return string(encoded)
+	return leading + string(encoded) + trailing
 }
 
 // jsonObject is a decoded JSON object that keeps its key order.
