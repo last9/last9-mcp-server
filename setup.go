@@ -92,6 +92,9 @@ func parseSetupOptions(args []string, stderr io.Writer) (setupOptions, error) {
 	if err := fs.Parse(args); err != nil {
 		return opts, err
 	}
+	if fs.NArg() > 0 {
+		return opts, fmt.Errorf("unexpected argument %q: setup takes only flags (use --clients to choose clients)", fs.Arg(0))
+	}
 	set, err := toolsets.Parse(opts.toolsets)
 	if err != nil {
 		return opts, err
