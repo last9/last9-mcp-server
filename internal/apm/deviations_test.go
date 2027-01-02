@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -84,9 +85,12 @@ func TestAPMServiceDeviationsHandlerRejectsOutOfRangeLookbackBeforeQuery(t *test
 		return deviationQueryExecution{}
 	}
 	handler := newAPMServiceDeviationsHandler(http.DefaultClient, models.Config{}, deps)
-	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, DeviationArgs{LookbackMinutes: 527041})
-	if err == nil || !strings.Contains(err.Error(), "lookback_minutes 527041 is out of range") {
-		t.Fatalf("error = %v, want out-of-range lookback", err)
+	for _, lookback := range []float64{527040.9, 527041} {
+		_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, DeviationArgs{LookbackMinutes: lookback})
+		want := fmt.Sprintf("lookback_minutes %v is out of range", lookback)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("lookback=%v: error = %v, want %q", lookback, err, want)
+		}
 	}
 	if queryCalls != 0 {
 		t.Fatalf("query executions = %d, want 0", queryCalls)

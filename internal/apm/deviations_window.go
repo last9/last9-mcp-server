@@ -18,9 +18,7 @@ func resolveDeviationWindows(args DeviationArgs, now time.Time, queryStep time.D
 		return DeviationWindows{}, fmt.Errorf("lookback_minutes must be positive")
 	}
 	// Checked before the Duration conversion, which overflows past ~292 years.
-	// Fractions below max+1 are kept, not truncated as in GetTimeRange; the
-	// effective window then rounds to completed query-step buckets.
-	if args.LookbackMinutes >= float64(utils.MaxLookbackMinutes+1) {
+	if args.LookbackMinutes > float64(utils.MaxLookbackMinutes) {
 		return DeviationWindows{}, utils.LookbackOutOfRangeError(args.LookbackMinutes)
 	}
 

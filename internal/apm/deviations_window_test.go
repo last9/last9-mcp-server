@@ -115,9 +115,7 @@ func TestResolveDeviationWindowsLookbackUpperBound(t *testing.T) {
 	}{
 		{lookback: max - 1, wantRequested: maxDuration - time.Minute, wantEffective: maxDuration - 2*time.Minute},
 		{lookback: max, wantRequested: maxDuration, wantEffective: maxDuration - time.Minute},
-		// The fraction is kept, so the requested window reaches past the
-		// minute boundary and its effective window rounds to all 366 days.
-		{lookback: max + 0.9, wantRequested: maxDuration + 54*time.Second, wantEffective: maxDuration},
+		{lookback: max + 0.9, wantErr: "lookback_minutes 527040.9 is out of range"},
 		{lookback: max + 1, wantErr: "lookback_minutes 527041 is out of range: use a value between 1 and 527040 (366 days), or start_time_iso and end_time_iso for an older window"},
 		{lookback: 1e30, wantErr: "lookback_minutes 1e+30 is out of range"},
 		{lookback: 1e308, wantErr: "lookback_minutes 1e+308 is out of range"},
