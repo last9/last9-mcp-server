@@ -186,7 +186,7 @@ var implicitOperandForms = []struct {
 	args []interface{}
 }{
 	{"$sum", nil}, {"$avg", nil}, {"$min", nil}, {"$max", nil}, {"$median", nil},
-	{"$stddev", nil}, {"$variance", nil},
+	{"$stddev", nil}, {"$stddev_pop", nil}, {"$variance", nil}, {"$variance_pop", nil},
 	{"$quantile", []interface{}{0.9}}, {"$quantile_exact", []interface{}{0.95}}, {"$apdex_score", []interface{}{0.5}},
 }
 
@@ -561,6 +561,28 @@ func TestPrepareLogJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
 						_, err := prepareLogJSONQuery(stages, "logjson_query")
 						requireInvalidField(t, err, fieldError{path, "string"})
 					})
+				}
+			}
+		}
+	}
+
+	// $uniq accepts any type, so without a field it also reads a string-backed __result__.
+	for _, producerType := range []string{"aggregate", "window"} {
+		for kind, consumer := range consumers {
+			for sourceName, source := range stringSources {
+				stages := append(source(producerType, "__result__"), consumer(fn1("$uniq"), "v"))
+				result, err := prepareLogJSONQuery(stages, "logjson_query")
+				if err != nil {
+					t.Errorf("%s grouped by %s as __result__, %s $uniq: %v", sourceName, producerType, kind, err)
+					continue
+				}
+				last := result[len(result)-1]
+				function := last["function"]
+				if kind == "aggregate" {
+					function = last["aggregates"].([]interface{})[0].(map[string]interface{})["function"]
+				}
+				if args := function.(map[string]interface{})["$uniq"].([]interface{}); len(args) != 1 || args[0] != "__result__" {
+					t.Errorf("%s grouped by %s as __result__, %s $uniq args = %#v, want [__result__]", sourceName, producerType, kind, args)
 				}
 			}
 		}
