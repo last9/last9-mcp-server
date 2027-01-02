@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -277,5 +278,57 @@ func TestPatchAlertWaitingOnHeldRuleStopsAtDeadlineWithoutRequests(t *testing.T)
 	}
 	if got := requests.Load(); got != 0 {
 		t.Fatalf("requests = %d, want 0", got)
+	}
+}
+
+// TestAlertWritesReleaseLocksAfterWriteFault fails each tool's write, then checks the
+// next call on the same rule or name runs instead of waiting on a lock the failed call kept.
+func TestAlertWritesReleaseLocksAfterWriteFault(t *testing.T) {
+	name := "latency"
+	disabled := true
+	for _, tool := range []struct {
+		name string
+		call func(context.Context, *http.Client, models.Config) (*mcp.CallToolResult, error)
+	}{
+		{"patch_alert", func(ctx context.Context, c *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+			result, _, err := NewPatchAlertHandler(c, cfg)(ctx, nil, PatchAlertArgs{EntityID: "entity-1", ID: concurrencyRuleID, IsDisabled: &disabled})
+			return result, err
+		}},
+		{"update_alert", func(ctx context.Context, c *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+			result, _, err := NewUpdateAlertHandler(c, cfg)(ctx, nil, UpdateAlertArgs{
+				EntityID: "entity-1", ID: concurrencyRuleID, AlertRuleMutation: AlertRuleMutation{AlertRule: validAlertRulePayload(&name)}})
+			return result, err
+		}},
+		{"create_alert", func(ctx context.Context, c *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+			created := "other latency"
+			result, _, err := NewCreateAlertHandler(c, cfg)(ctx, &mcp.CallToolRequest{}, CreateAlertArgs{
+				EntityID: "entity-1", AlertRuleMutation: AlertRuleMutation{AlertRule: validAlertRulePayload(&created)}})
+			return result, err
+		}},
+	} {
+		for _, fault := range utils.UpstreamFaults {
+			t.Run(tool.name+"/"+fault, func(t *testing.T) {
+				store := &ruleStore{entity: "entity-1", barrier: utils.NewReadBarrier(1, 0), rules: map[string]storedRule{
+					concurrencyRuleID: {Name: name, Properties: json.RawMessage(`{}`)},
+				}}
+				var faulted atomic.Bool
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodGet && faulted.CompareAndSwap(false, true) {
+						utils.WriteUpstreamFault(t, w, fault)
+						return
+					}
+					store.serve(w, r)
+				}))
+				t.Cleanup(server.Close)
+				cfg := testAlertMutationConfig(server.URL)
+				if result, err := tool.call(utils.DeadlineContext(t, 5*time.Second), server.Client(), cfg); err == nil && !result.IsError {
+					t.Fatal("faulted write reported success")
+				}
+				result, err := tool.call(utils.DeadlineContext(t, time.Second), server.Client(), cfg)
+				if err != nil || result.IsError {
+					t.Fatalf("call after fault: result=%s err=%v", resultText(result), err)
+				}
+			})
+		}
 	}
 }

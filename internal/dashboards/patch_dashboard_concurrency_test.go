@@ -109,3 +109,36 @@ func TestPatchDashboardValidatesBeforeWaitingOnHeldDashboard(t *testing.T) {
 		t.Fatalf("upstream requests = %d, want 0", got)
 	}
 }
+
+// TestPatchDashboardReleasesLockAfterWriteFault fails the PUT, then checks the next
+// patch of the same dashboard runs instead of waiting on a lock the failed call kept.
+func TestPatchDashboardReleasesLockAfterWriteFault(t *testing.T) {
+	for _, fault := range utils.UpstreamFaults {
+		t.Run(fault, func(t *testing.T) {
+			var faulted atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet:
+					_, _ = io.WriteString(w, patchFixture)
+				case faulted.CompareAndSwap(false, true):
+					utils.WriteUpstreamFault(t, w, fault)
+				default:
+					_, _ = io.WriteString(w, `{"dashboard":{"id":"dash-1"}}`)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			handler := NewPatchDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))
+			var args PatchDashboardArgs
+			if err := json.Unmarshal([]byte(`{"id":"dash-1","ops":[{"op":"set_title","title":"x"}]}`), &args); err != nil {
+				t.Fatal(err)
+			}
+			if result, _, err := handler(utils.DeadlineContext(t, 5*time.Second), &mcp.CallToolRequest{}, args); err == nil && !result.IsError {
+				t.Fatal("faulted write reported success")
+			}
+			result, _, err := handler(utils.DeadlineContext(t, time.Second), &mcp.CallToolRequest{}, args)
+			if err != nil || result.IsError {
+				t.Fatalf("patch after fault: result=%v err=%v", result, err)
+			}
+		})
+	}
+}

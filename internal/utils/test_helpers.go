@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -274,5 +275,29 @@ func (b *ReadBarrier) Wait() {
 	select {
 	case <-b.all:
 	case <-time.After(b.wait):
+	}
+}
+
+// UpstreamFaults names the ways WriteUpstreamFault breaks a response.
+var UpstreamFaults = []string{"gateway504", "drop", "truncate"}
+
+// WriteUpstreamFault answers with fault: a 504, a connection closed before any
+// response, or a body cut short of its Content-Length.
+func WriteUpstreamFault(t *testing.T, w http.ResponseWriter, fault string) {
+	switch fault {
+	case "gateway504":
+		http.Error(w, "upstream timed out", http.StatusGatewayTimeout)
+	case "drop":
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
+	case "truncate":
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, `{"id":`)
+	default:
+		t.Errorf("unknown fault %q", fault)
 	}
 }
