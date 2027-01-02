@@ -15,17 +15,19 @@ import (
 
 // GetFlamegraphArgs fetches a nested flamegraph for one service.
 type GetFlamegraphArgs struct {
-	Service         string `json:"service" jsonschema:"(Required) Service to profile"`
-	Env             string `json:"env,omitempty" jsonschema:"Filter by deployment.environment.name"`
-	Cluster         string `json:"cluster,omitempty" jsonschema:"Filter by k8s.cluster.name"`
-	Namespace       string `json:"namespace,omitempty" jsonschema:"Filter by k8s.namespace.name"`
-	Runtime         string `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language"`
-	ProfileType     string `json:"profile_type,omitempty" jsonschema:"cpu (default), alloc or wall"`
-	Region          string `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
-	Limit           int    `json:"limit,omitempty" jsonschema:"Stacks (default 1000, max 10000)"`
-	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, max 527040, default 60)"`
-	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
-	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
+	Service         string  `json:"service" jsonschema:"(Required) Service to profile"`
+	Env             string  `json:"env,omitempty" jsonschema:"Filter by deployment.environment.name"`
+	Cluster         string  `json:"cluster,omitempty" jsonschema:"Filter by k8s.cluster.name"`
+	Namespace       string  `json:"namespace,omitempty" jsonschema:"Filter by k8s.namespace.name"`
+	Runtime         string  `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language"`
+	TraceID         *string `json:"trace_id,omitempty" jsonschema:"Trace ID"`
+	SpanID          *string `json:"span_id,omitempty" jsonschema:"Span ID"`
+	ProfileType     string  `json:"profile_type,omitempty" jsonschema:"cpu (default), alloc, wall, lock or heap"`
+	Region          string  `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
+	Limit           int     `json:"limit,omitempty" jsonschema:"Stacks (default 1000, max 10000)"`
+	LookbackMinutes int     `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, max 527040, default 60)"`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 }
 
 // NewGetFlamegraphHandler returns a structured flamegraph tree for a service.
@@ -48,6 +50,9 @@ func NewGetFlamegraphHandler(client *http.Client, cfg models.Config) func(contex
 
 		filters, err := filtersFromArgs(args.Service, args.Env, args.Cluster, args.Namespace, args.Runtime, args.ProfileType)
 		if err != nil {
+			return nil, nil, err
+		}
+		if filters, err = withTraceScope(filters, args.TraceID, args.SpanID); err != nil {
 			return nil, nil, err
 		}
 		rows, err := runQueryRange(ctx, client, cfg, flamegraphPipeline(filters, limit), start, end, limit, args.Region)

@@ -20,8 +20,8 @@ const defaultDescriptionBudget = 2500
 
 const (
 	defaultServedSizeBudget     = 5600
-	catalogSubtotalSizeBudget   = 185700
-	serializedCatalogSizeBudget = 223800
+	catalogSubtotalSizeBudget   = 187200
+	serializedCatalogSizeBudget = 225600
 )
 
 // descriptionBudgetOverrides lists the tools allowed past the default, each
@@ -352,6 +352,31 @@ func TestGetAlertsServedSchemaLimitsStateValues(t *testing.T) {
 		return
 	}
 	t.Fatal("get_alerts is not served")
+}
+
+// The ID fields are *string so the handler can reject an explicit "", but the
+// served type stays "string": inference's ["null","string"] costs tokens and
+// invites null, which the handler would read as an omitted ID.
+func TestProfileTraceScopeServedAsString(t *testing.T) {
+	tools, _ := servedSurface(t)
+	want := map[string]bool{"get_flamegraph": true, "get_top_functions": true, "get_profile_summary": true}
+	for _, tool := range tools {
+		if !want[tool.Name] {
+			continue
+		}
+		delete(want, tool.Name)
+		schema, _ := schemaAsAny(tool.InputSchema).(map[string]any)
+		properties, _ := schema["properties"].(map[string]any)
+		for _, arg := range []string{"trace_id", "span_id"} {
+			prop, _ := properties[arg].(map[string]any)
+			if prop["type"] != "string" {
+				t.Errorf("%s.%s type = %#v, want \"string\"", tool.Name, arg, prop["type"])
+			}
+		}
+	}
+	for name := range want {
+		t.Errorf("%s is not served", name)
+	}
 }
 
 func TestGetAlertsOutputSchemaBoundsClaimMetadata(t *testing.T) {
