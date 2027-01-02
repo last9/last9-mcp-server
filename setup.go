@@ -58,6 +58,7 @@ func defaultSetupEnv(stdout, stderr io.Writer) (setupEnv, error) {
 		stat:     os.Stat,
 		runCmd: func(name string, args ...string) error {
 			cmd := exec.Command(name, args...)
+			cmd.Stdin = os.Stdin
 			cmd.Stdout = stdout
 			cmd.Stderr = stderr
 			return cmd.Run()
