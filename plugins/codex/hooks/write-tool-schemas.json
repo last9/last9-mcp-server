@@ -1052,6 +1052,10 @@
         "description": "Slack app channel ID mode",
         "type": "boolean"
       },
+      "timezone": {
+        "description": "IANA location, UTC or Slack recipient",
+        "type": "string"
+      },
       "type": {
         "description": "(Required) slack, msteams, pagerduty, opsgenie, email, or generic_webhook",
         "type": "string"
@@ -1601,6 +1605,28 @@
     },
     "required": [
       "loop_id"
+    ],
+    "type": "object"
+  },
+  "set_notification_timezone": {
+    "additionalProperties": false,
+    "properties": {
+      "channel_id": {
+        "description": "Required only for channel. Use a channel ID from scope=channels.",
+        "type": "integer"
+      },
+      "scope": {
+        "description": "(Required) channel or organization",
+        "type": "string"
+      },
+      "timezone": {
+        "description": "(Required) IANA zone or UTC. inherit resets. recipient selects native Slack dates.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "scope",
+      "timezone"
     ],
     "type": "object"
   },

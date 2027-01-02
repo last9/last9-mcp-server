@@ -462,12 +462,13 @@ Point these at a different datasource/cluster than the default by setting `LAST9
 - **`mute_alert_group`** — Mute (or unmute) every rule in an alert group until a deadline
 - **`acknowledge_alert`** — Take ownership of a firing alert, or release it
 - **`reassign_alert`** — Hand an already-acknowledged alert to another user
+- **`set_notification_timezone`** — Set or reset one channel or the admin-managed organization default. Preview a fixed time with `get_notification_channels` and `preview_timezone` first.
 - **`create_notification_channel`** — Create a Slack, PagerDuty, Opsgenie, email, or generic webhook channel
 - **`attach_notification_channel`** — Route an existing channel to an alert group for `breach`, `threat`, or both
 - **`detach_notification_channel`** — Remove one channel-to-alert-group attachment
 - **`delete_notification_channel`** — Permanently delete a channel that has no attachments
 
-The alert write tools (`create_kpi`, `create_alert`, `update_alert`, `patch_alert`, `delete_alert`, `create_alert_from_chart`, `mute_alert_group`, `acknowledge_alert`, `reassign_alert`, `create_notification_channel`, `attach_notification_channel`, `detach_notification_channel`, `delete_notification_channel`) need a token with write scope; `delete_alert`, `detach_notification_channel` and `delete_notification_channel` need delete scope instead. They are exposed only in the `alerts` toolset.
+The alert write tools (`create_kpi`, `create_alert`, `update_alert`, `patch_alert`, `delete_alert`, `create_alert_from_chart`, `mute_alert_group`, `acknowledge_alert`, `reassign_alert`, `set_notification_timezone`, `create_notification_channel`, `attach_notification_channel`, `detach_notification_channel`, `delete_notification_channel`) need a token with write scope; `delete_alert`, `detach_notification_channel` and `delete_notification_channel` need delete scope instead. They are exposed only in the `alerts` toolset.
 
 Rules, channels and attachments these tools create are marked `created_via: last9-mcp` together with the MCP client's name and version (on rules, the `_l9_created_via_` and `_l9_created_via_client_` annotations, which `patch_alert` and `update_alert` keep and callers cannot set). `get_entity_alert_rules` and `get_notification_channels` show the marker, and `delete_alert`, `detach_notification_channel` and `delete_notification_channel` tell agents to clean up only marked resources unless the user names one.
 
@@ -1085,6 +1086,8 @@ Returns a JSON map of `rule_id -> [{timestamp, is_firing}]`. A timestamp at whic
 ### get_notification_channels
 
 - `scope` (string, optional): `attached` (default) returns one row per alert-group attachment; the `id` is an attachment id, as taken by `detach_notification_channel`. `channels` returns the org's channels (`id`, `name`, `type`, `send_resolved`, `created_via`); the `id` is a channel id, as taken by `attach_notification_channel`. Destinations, headers, and certificates are never returned.
+- `include_organization` reads the organization timezone default. If it cannot be read, the value is `unavailable (not authorized)`, `unavailable (lookup failed)` or `unavailable (not supported)`, and the channel list is still returned.
+- `preview_timezone` previews a sample alert without sending or saving. Set `preview_at` to the firing time in RFC 3339. The structured preview includes repeat and recovery times and duration in seconds. With `scope="channels"`, check each channel’s `timezone_source`, `effective_timezone` and `would_change` before changing the organization default. Missing `would_change` means the source is unknown.
 
 Returns configured notification channels (Slack, PagerDuty, email, webhooks, etc.) as a TSV table. Attachment rows (`service_fqid` set) show `global` false and `services` `-`; `services` lists only legacy service bindings. On attachment rows `send_resolved` is the row's stored default, not what delivery uses; resolve notifications follow the channel's own `send_resolved` (`scope=channels`). Both scopes include `created_via` (`last9-mcp` for rows an MCP agent created, else `-`).
 

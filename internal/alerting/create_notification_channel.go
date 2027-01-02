@@ -48,6 +48,7 @@ func isMSTeamsWebhookURL(destination string) bool {
 }
 
 type CreateNotificationChannelArgs struct {
+	Timezone             string            `json:"timezone,omitempty" jsonschema:"IANA location, UTC or Slack recipient"`
 	Name                 string            `json:"name" jsonschema:"(Required) Unique per type, no colon"`
 	Type                 string            `json:"type" jsonschema:"(Required) slack, msteams, pagerduty, opsgenie, email, or generic_webhook"`
 	Destination          string            `json:"destination" jsonschema:"(Required) Webhook URL, app channel ID, PagerDuty/Opsgenie key or emails"`
@@ -73,6 +74,7 @@ func CreateNotificationChannelInputSchema() *jsonschema.Schema {
 }
 
 type createdNotificationChannel struct {
+	notifications.TimezoneFields
 	ID           int    `json:"id"`
 	Name         string `json:"name"`
 	Type         string `json:"type"`
@@ -86,7 +88,7 @@ func NewCreateNotificationChannelHandler(client *http.Client, cfg models.Config)
 			return utils.ToolErrorResult(msg), nil, nil
 		}
 		in := notifications.CreateNotificationSettingInput{
-			Name: args.Name, Type: args.Type, Destination: args.Destination, SendResolved: args.SendResolved,
+			Timezone: args.Timezone, Name: args.Name, Type: args.Type, Destination: args.Destination, SendResolved: args.SendResolved,
 			CreatedVia: newCreatedViaFields(req),
 		}
 		if prop := (notifications.Property{
@@ -111,8 +113,11 @@ func NewCreateNotificationChannelHandler(client *http.Client, cfg models.Config)
 				http.StatusForbidden:           "creating a channel requires a write-scope token whose owner has the editor or admin role",
 			})
 		}
+		if args.Timezone != "" && (created.TimezoneSource == "" || (args.Timezone != "inherit" && created.Timezone != args.Timezone)) {
+			return utils.ToolErrorResult(fmt.Sprintf("Channel %d was created, but its timezone was not confirmed. Inspect the channel before retrying.", created.ID)), nil, nil
+		}
 		return notificationChannelJSONResult(cfg, createdNotificationChannel{
-			ID: created.ID, Name: created.Name, Type: created.Type, SendResolved: created.SendResolved,
+			TimezoneFields: created.TimezoneFields, ID: created.ID, Name: created.Name, Type: created.Type, SendResolved: created.SendResolved,
 		})
 	}
 }
@@ -152,6 +157,9 @@ func validateCreateNotificationChannel(args CreateNotificationChannelArgs) strin
 			return "mention_handles contains a malformed typed mention; use user|<Entra user object GUID>|<name> or tag|<id>|<name>"
 		}
 		return "mention_handles contains a malformed typed mention; use user|<U or W id>|name, usergroup|<S id>|name, special|here or special|channel"
+	}
+	if args.Timezone != "" && !validTimezonePreference(args.Timezone, args.Type == "slack") {
+		return "timezone must be an IANA location such as Asia/Kolkata, UTC, inherit, or recipient for slack"
 	}
 	return ""
 }

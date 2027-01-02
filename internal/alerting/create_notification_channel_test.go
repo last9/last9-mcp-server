@@ -85,6 +85,12 @@ func TestValidateCreateNotificationChannel(t *testing.T) {
 		"bad user mention":      {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: hook, MentionHandles: "user|bad|x"}, "mention_handles"},
 		"bad special mention":   {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: hook, MentionHandles: "special|everyone"}, "mention_handles"},
 		"unknown typed mention": {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: hook, MentionHandles: "alice, usr|U123|bob"}, "mention_handles"},
+		"ok timezone":           {CreateNotificationChannelArgs{Name: "n", Type: "email", Destination: "a@x.io", Timezone: "Asia/Kolkata"}, ""},
+		"ok timezone inherit":   {CreateNotificationChannelArgs{Name: "n", Type: "email", Destination: "a@x.io", Timezone: "inherit"}, ""},
+		"ok slack recipient":    {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: hook, Timezone: "recipient"}, ""},
+		"timezone abbreviation": {CreateNotificationChannelArgs{Name: "n", Type: "email", Destination: "a@x.io", Timezone: "IST"}, "timezone"},
+		"timezone unknown":      {CreateNotificationChannelArgs{Name: "n", Type: "email", Destination: "a@x.io", Timezone: "Mars/Olympus"}, "timezone"},
+		"recipient on email":    {CreateNotificationChannelArgs{Name: "n", Type: "email", Destination: "a@x.io", Timezone: "recipient"}, "timezone"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := validateCreateNotificationChannel(tt.args)

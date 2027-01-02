@@ -195,6 +195,7 @@ var promptDescriptionFiles = map[string]string{
 	"mute_alert_group.md":                  prompts.MuteAlertGroupDescription,
 	"acknowledge_alert.md":                 prompts.AcknowledgeAlertDescription,
 	"reassign_alert.md":                    prompts.ReassignAlertDescription,
+	"set_notification_timezone.md":         prompts.SetNotificationTimezoneDescription,
 	"create_notification_channel.md":       prompts.CreateNotificationChannelDescription,
 	"attach_notification_channel.md":       prompts.AttachNotificationChannelDescription,
 	"detach_notification_channel.md":       prompts.DetachNotificationChannelDescription,

@@ -26,6 +26,7 @@ var writeTools = map[string]struct{ destructive, idempotent bool }{
 	"mute_alert_group":                {destructive: true, idempotent: true},
 	"acknowledge_alert":               {destructive: false, idempotent: true},
 	"reassign_alert":                  {destructive: false, idempotent: true},
+	"set_notification_timezone":       {destructive: false, idempotent: true},
 	"create_notification_channel":     {destructive: false, idempotent: false},
 	"attach_notification_channel":     {destructive: false, idempotent: true},
 	"detach_notification_channel":     {destructive: true, idempotent: true},

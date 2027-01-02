@@ -62,6 +62,10 @@ func TestWriteToolsTransportEOFIsNotSuccess(t *testing.T) {
 			r, _, err := NewDeleteNotificationChannelHandler(eofClient(), cfg)(ctx, nil, DeleteNotificationChannelArgs{ChannelID: 1})
 			return r, err
 		}},
+		{"set_notification_timezone", func() (*mcp.CallToolResult, error) {
+			r, _, err := NewSetNotificationTimezoneHandler(eofClient(), cfg)(ctx, nil, SetNotificationTimezoneArgs{Scope: "channel", ChannelID: 1, Timezone: "UTC"})
+			return r, err
+		}},
 		{"create_notification_channel", func() (*mcp.CallToolResult, error) {
 			r, _, err := NewCreateNotificationChannelHandler(eofClient(), cfg)(ctx, nil, CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: "https://hooks.slack.com/services/x"})
 			return r, err
