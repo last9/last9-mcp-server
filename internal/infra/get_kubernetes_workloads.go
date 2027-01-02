@@ -49,12 +49,9 @@ type KubernetesWorkload struct {
 
 func NewGetKubernetesWorkloadsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetKubernetesWorkloadsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetKubernetesWorkloadsArgs) (*mcp.CallToolResult, any, error) {
-		lookbackMin := defaultInfraLookbackMin
-		if args.LookbackMinutes > 0 {
-			if args.LookbackMinutes < 1 || args.LookbackMinutes > maxInfraLookbackMin {
-				return utils.ToolErrorResult(fmt.Sprintf("lookback_minutes must be between 1 and %d", maxInfraLookbackMin)), nil, nil
-			}
-			lookbackMin = int(args.LookbackMinutes)
+		lookbackMin, err := resolveInfraLookback(args.LookbackMinutes)
+		if err != nil {
+			return utils.ToolErrorResult(err.Error()), nil, nil
 		}
 		limit := clampInfraLimit(args.Limit)
 
@@ -226,6 +223,19 @@ func restartsSortKey(restarts *float64) float64 {
 		return -1
 	}
 	return *restarts
+}
+
+// resolveInfraLookback returns the window in whole minutes. Zero means unset
+// and takes the default; anything else outside [1, max], negatives included,
+// is an error rather than a silent fallback.
+func resolveInfraLookback(minutes float64) (int, error) {
+	if minutes == 0 {
+		return defaultInfraLookbackMin, nil
+	}
+	if minutes < 1 || minutes > maxInfraLookbackMin {
+		return 0, fmt.Errorf("lookback_minutes must be between 1 and %d", maxInfraLookbackMin)
+	}
+	return int(minutes), nil
 }
 
 func clampInfraLimit(limit int) int {

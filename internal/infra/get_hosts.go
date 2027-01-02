@@ -38,12 +38,9 @@ type HostSummary struct {
 
 func NewGetHostsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetHostsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetHostsArgs) (*mcp.CallToolResult, any, error) {
-		lookbackMin := defaultInfraLookbackMin
-		if args.LookbackMinutes > 0 {
-			if args.LookbackMinutes < 1 || args.LookbackMinutes > maxInfraLookbackMin {
-				return utils.ToolErrorResult(fmt.Sprintf("lookback_minutes must be between 1 and %d", maxInfraLookbackMin)), nil, nil
-			}
-			lookbackMin = int(args.LookbackMinutes)
+		lookbackMin, err := resolveInfraLookback(args.LookbackMinutes)
+		if err != nil {
+			return utils.ToolErrorResult(err.Error()), nil, nil
 		}
 		limit := clampInfraLimit(args.Limit)
 
