@@ -5,8 +5,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"maps"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,24 +61,15 @@ func TestDiscoveryCacheHints(t *testing.T) {
 
 func TestDiscoveryOrderAcrossToolsetAndModeVariants(t *testing.T) {
 	wantOrder := toolOfferOrder(t)
-	buildSlots := make(chan struct{}, 2)
-	// Hundreds of server builds dominate the root package's CI time, so two shards build
-	// concurrently. Shards rather than one parallel subtest per union: under -race every
-	// paused parallel subtest holds race-detector state, and hundreds of them exhaust memory.
-	sets := requestableToolsets(t)
-	keys := slices.Sorted(maps.Keys(sets))
-	for shard := range 2 {
-		t.Run("shard"+strconv.Itoa(shard), func(t *testing.T) {
+	buildSlots := make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
+	for key, allowed := range requestableToolsets(t) {
+		t.Run(key, func(t *testing.T) {
 			t.Parallel()
-			for i := shard; i < len(keys); i += 2 {
-				t.Run(keys[i], func(t *testing.T) {
-					buildSlots <- struct{}{}
-					defer func() { <-buildSlots }()
-					cfg := testToolRegistrationConfig()
-					cfg.ToolFilter = toolsets.Filter{Tools: sets[keys[i]]}
-					assertRegistrationOrder(t, discoveryNames(t, cfg), wantOrder)
-				})
-			}
+			buildSlots <- struct{}{}
+			t.Cleanup(func() { <-buildSlots })
+			cfg := testToolRegistrationConfig()
+			cfg.ToolFilter = toolsets.Filter{Tools: allowed}
+			assertRegistrationOrder(t, discoveryNames(t, cfg), wantOrder)
 		})
 	}
 
@@ -93,7 +84,7 @@ func TestDiscoveryOrderAcrossToolsetAndModeVariants(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
 					buildSlots <- struct{}{}
-					defer func() { <-buildSlots }()
+					t.Cleanup(func() { <-buildSlots })
 					cfg := testToolRegistrationConfig()
 					cfg.CodeMode = codeMode
 					cfg.ToolFilter = toolsets.Filter{Tools: allowed, ReadOnly: readOnly}

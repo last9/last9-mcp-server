@@ -36,9 +36,7 @@ internal/apm/apm_test.go	14	// A single-chunk (<=35 day) window never gets chunk
 internal/apm/apm_test.go	6	// TestServiceOperationsSummary_IncludesInboundServerEndpoints is the
 internal/apm/apm_test.go	6	// TestServiceOperationsSummary_AllCategoriesAppended guards all four
 internal/apm/apm_test.go	4	// TestServiceOperationsSummary_EmptyBackendsYieldsNoOperations confirms
-internal/apm/databases.go	6	// Apply MinDurationMs client-side, matching the trace-side $gte filter.
 internal/apm/databases_test.go	11	// TestDatabaseLatencyQueries_NoUnitMultiplier is a regression test for a unit
-internal/apm/databases_test.go	9	// TestGetDatabaseSlowQueriesHandler_MinDurationMs_FiltersLogs is a regression
 internal/apm/deviations.go	5	// operationCardinalityWarningThreshold is the distinct span-name count above
 internal/apm/deviations_cap_regression_test.go	14	// TestDeviationCapRegressionBeatsCrossCategoryImprovement confirms the fix for
 internal/apm/deviations_cap_repro_test.go	4	// TestLimitDeviationResultFillsRemainingCapacityWithStableServices confirms
@@ -116,7 +114,6 @@ internal/telemetry/logs/attributes_for_pipeline.go	6	// plaintextBodyHint render
 internal/telemetry/logs/attributes_for_pipeline.go	4	// logfmtKVPattern extracts key=value pairs from a logfmt-style line, e.g.
 internal/telemetry/logs/attributes_for_pipeline.go	4	// isLogfmtLine reports whether line looks like real logfmt rather than prose
 internal/telemetry/logs/attributes_for_pipeline.go	8	// Well-known plaintext severity/level patterns, tried in priority order.
-internal/telemetry/logs/attributes_for_pipeline.go	5	// sampleBodyDerivedAttributes fetches up to bodySampleLimit raw rows for the
 internal/telemetry/logs/attributes_for_pipeline.go	6	// Cascade is result-level, not per-line: the first format that produces
 internal/telemetry/logs/attributes_for_pipeline.go	11	// Plaintext fallback: no recognized structure at all — the Body is
 internal/telemetry/logs/attributes_for_pipeline.go	13	// logFieldFilterField maps a raw log field name to the exact filter_field string
@@ -227,11 +224,7 @@ internal/utils/count_sanity_test.go	5	// TestAppendCountSanity_ZeroMatchedBaseli
 internal/utils/count_sanity_test.go	8	// TestAppendCountSanity_ZeroMatchedEmptySeriesBaselineIsGenuineZero is the
 internal/utils/count_sanity_test.go	4	// TestAppendCountSanity_ZeroMatchedBaselineMalformedJSONFallsBackToAmbiguousNote
 internal/utils/count_sanity_test.go	5	// TestAppendCountSanity_NonzeroMatchedEmptySeriesBaselineLeavesResponseUntouched
-internal/utils/log_search_api.go	4	// logSearchResponse is the endpoint's body. query_result is the product: if it
-internal/utils/log_search_api.go	5	// UnmarshalJSON reads the [timestamp, count] pair. The timestamp is normally an
 internal/utils/log_search_api.go	8	// DecodeLogSearchResponse flattens the endpoint's envelope into the shape
-internal/utils/log_search_api.go	4	// One malformed series (e.g. a bucket pair with the wrong
-internal/utils/log_search_api.go	4	// summarizeLogVolume folds the per-label-set histogram into a fixed-size
 internal/utils/pipeline_inspect.go	19	// Port of the body-parse / JSON-parse detection helpers from the frontend
 internal/utils/pipeline_inspect.go	6	// PipelineHasAggregateStage reports whether any stage in the pipeline is an
 internal/utils/pipeline_inspect.go	4	// bodyTouchFilterOperators are the filter operators over Body that
@@ -253,5 +246,4 @@ main.go	4	// dump-tools runs before full config parsing: it needs no credentials
 schema_validation_test.go	5	// TestSchemaValidationSurfacesAsToolError is the ENG-1319 regression guard:
 tool_metadata_test.go	4	// descriptionBudgetOverrides lists the tools allowed past the default, each
 tools.go	4	// toolGate applies the served-tool filter and records every tool offered to
-tools.go	5	// registerTool registers one admitted tool, keeping only the description
 tools.go	4	// registerWriteTool registers a tool that changes Last9 state. verify is the read call

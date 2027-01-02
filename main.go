@@ -38,6 +38,7 @@ import (
 	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/sessionsignals"
+	"last9-mcp/internal/signingkeys"
 	l9telemetry "last9-mcp/internal/telemetry"
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/utils"
@@ -117,6 +118,9 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 		} else {
 			return cfg, errors.New("Last9 refresh token must be provided via LAST9_REFRESH_TOKEN env var")
 		}
+	}
+	if cfg.SigningKeys, err = signingkeys.FromEnv(); err != nil {
+		return cfg, err
 	}
 	if cfg.MaxGetLogsEntries <= 0 {
 		cfg.MaxGetLogsEntries = models.DefaultMaxGetLogsEntries
@@ -444,6 +448,7 @@ func run() int {
 		"max_get_logs_entries", cfg.MaxGetLogsEntries,
 		"telemetry_disabled", cfg.DisableTelemetry,
 		"version", Version,
+		cfg.SigningKeys.Sources(),
 	)
 
 	// From here on, return instead of log.Fatal: os.Exit would skip the deferred telemetry flush.

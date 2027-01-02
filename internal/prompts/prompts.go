@@ -240,8 +240,17 @@ var ListLoopTemplatesDescription string
 //go:embed descriptions/list_loops.md
 var ListLoopsDescription string
 
+//go:embed descriptions/list_loop_runbooks.md
+var ListLoopRunbooksDescription string
+
+//go:embed descriptions/run_loop_runbook.md
+var RunLoopRunbookDescription string
+
 //go:embed descriptions/get_loop.md
 var GetLoopDescription string
+
+//go:embed descriptions/get_loop_run.md
+var GetLoopRunDescription string
 
 //go:embed descriptions/create_loop.md
 var CreateLoopDescription string
@@ -263,6 +272,9 @@ var UpdateLoopDescription string
 
 //go:embed descriptions/run_loop.md
 var RunLoopDescription string
+
+//go:embed descriptions/preview_loop.md
+var PreviewLoopDescription string
 
 //go:embed descriptions/delete_loop.md
 var DeleteLoopDescription string
@@ -374,6 +386,24 @@ var GetRUMSessionDescription string
 
 //go:embed descriptions/get_rum_network.md
 var GetRUMNetworkDescription string
+
+//go:embed descriptions/list_exception_fix_candidates.md
+var ListExceptionFixCandidatesDescription string
+
+//go:embed descriptions/investigate_exception_case.md
+var InvestigateExceptionCaseDescription string
+
+//go:embed descriptions/preview_exception_fix.md
+var PreviewExceptionFixDescription string
+
+//go:embed descriptions/request_exception_fix_pr.md
+var RequestExceptionFixPRDescription string
+
+//go:embed descriptions/get_exception_fix_status.md
+var GetExceptionFixStatusDescription string
+
+//go:embed descriptions/cancel_exception_fix.md
+var CancelExceptionFixDescription string
 
 //go:embed descriptions/create_dynamic_probe.md
 var CreateDynamicProbeDescription string

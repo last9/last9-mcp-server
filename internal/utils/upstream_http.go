@@ -14,6 +14,7 @@ import (
 
 const (
 	UpstreamBodyLimit                    = 512
+	upstreamDrainLimit                   = 64 << 10
 	DefaultMaxResponseBytes        int64 = 32 << 20
 	MetricsTooManySamplesErrorCode       = "METRICS_QUERY_TOO_MANY_SAMPLES"
 	AlertingNotEnabledMessage            = "Alerting is not enabled for this org, so there is no alert data. Enable alerting in the Last9 app to use alert tools."
@@ -38,6 +39,16 @@ const CredentialKeyAlternation = `token|api[_.-]?key|secret|password|authorizati
 // SanitizeUpstreamBody redacts URLs/credentials, strips controls, and bounds size
 // so 400 bodies can be relayed to the model without leaking internals.
 func SanitizeUpstreamBody(raw string) string {
+	cleaned := RedactUpstreamText(raw)
+	if len(cleaned) > UpstreamBodyLimit {
+		cleaned = strings.ToValidUTF8(cleaned[:UpstreamBodyLimit], "") + "… (truncated)"
+	}
+	return cleaned
+}
+
+// RedactUpstreamText is SanitizeUpstreamBody without the size bound, for callers
+// that apply their own documented limit.
+func RedactUpstreamText(raw string) string {
 	cleaned := upstreamBodyURLPattern.ReplaceAllString(raw, "[redacted-url]")
 	cleaned = upstreamBodyBearerPattern.ReplaceAllString(cleaned, "[redacted-credential]")
 	cleaned = upstreamBodySecretPattern.ReplaceAllString(cleaned, "[redacted-credential]")
@@ -52,11 +63,7 @@ func SanitizeUpstreamBody(raw string) string {
 		}
 		return r
 	}, cleaned)
-	cleaned = strings.Join(strings.Fields(cleaned), " ")
-	if len(cleaned) > UpstreamBodyLimit {
-		cleaned = strings.ToValidUTF8(cleaned[:UpstreamBodyLimit], "") + "… (truncated)"
-	}
-	return cleaned
+	return strings.Join(strings.Fields(cleaned), " ")
 }
 
 // UpstreamHTTPError is the typed form of a non-OK upstream response; use errors.As to
@@ -96,13 +103,12 @@ func NewUpstreamHTTPError(resp *http.Response, op string, hint ...string) error 
 	}
 	status := resp.StatusCode
 	expectedEmptyState := false
-	if status == http.StatusUnprocessableEntity {
-		body := ReadLimitedResponseBody(resp.Body, 4<<10)
-		expectedEmptyState = upstreamErrorCode(body) == "alerting_not_enabled"
-		resp.Body = io.NopCloser(strings.NewReader(body))
-	}
 	if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
-		body := ReadLimitedResponseBody(resp.Body, 4<<10)
+		raw := readLimitedRawResponseBody(resp.Body, 4<<10)
+		if status == http.StatusUnprocessableEntity {
+			expectedEmptyState = upstreamErrorCode(raw) == "alerting_not_enabled"
+		}
+		body := SanitizeUpstreamBody(string(raw))
 		if status == http.StatusUnprocessableEntity && strings.Contains(strings.ToLower(body), "too many samples") {
 			return &UpstreamHTTPError{StatusCode: status, Body: body, message: fmt.Sprintf(
 				"%s failed with HTTP %d (%s). The generated metrics query would scan too many samples. Agent action required: do not ask the user to edit PromQL. Retry with narrower filters already known from the request (for example, service, environment, operation, or label). If the full time range is still required, split it into smaller subranges only when the results can be combined correctly; preserve the requested coverage and disclose any limitations. Never average percentile values across subranges. Ask the user to narrow the scope only when the requested result cannot be computed correctly. Do not retry the same query unchanged.",
@@ -167,13 +173,13 @@ func UpstreamConfigurationError(err error, region string) (error, bool) {
 	}, true
 }
 
-func upstreamErrorCode(body string) string {
+func upstreamErrorCode(body []byte) string {
 	var envelope struct {
 		ErrorDetails *struct {
 			Code string `json:"code"`
 		} `json:"error_details"`
 	}
-	if json.Unmarshal([]byte(body), &envelope) != nil {
+	if json.Unmarshal(body, &envelope) != nil {
 		return ""
 	}
 	if envelope.ErrorDetails != nil {
@@ -188,7 +194,7 @@ func upstreamStatusAdvice(statusCode int) string {
 		return "Check the connection credentials and data access."
 	case http.StatusNotFound:
 		return "The capability may be unavailable or disabled."
-	case http.StatusRequestTimeout:
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
 		return "Request timed out. " + timeoutNarrowingAdvice
 	case http.StatusTooManyRequests:
 		return "Rate limited; wait for a short delay before retrying, then use a narrower time range or more selective filters. Do not retry immediately unchanged."
@@ -204,17 +210,24 @@ func DrainResponseBody(body io.Reader) {
 	if body == nil {
 		return
 	}
-	_, _ = io.CopyN(io.Discard, body, 4<<10)
+	_, _ = io.CopyN(io.Discard, body, upstreamDrainLimit)
+}
+
+func readLimitedRawResponseBody(body io.Reader, limit int64) []byte {
+	if body == nil {
+		return nil
+	}
+	var buf bytes.Buffer
+	_, _ = io.CopyN(&buf, body, limit)
+	_, _ = io.CopyN(io.Discard, body, upstreamDrainLimit)
+	return buf.Bytes()
 }
 
 func ReadLimitedResponseBody(body io.Reader, limit int64) string {
 	if body == nil {
 		return ""
 	}
-	var buf bytes.Buffer
-	_, _ = io.CopyN(&buf, body, limit)
-	_, _ = io.CopyN(io.Discard, body, 4<<10)
-	return SanitizeUpstreamBody(buf.String())
+	return SanitizeUpstreamBody(string(readLimitedRawResponseBody(body, limit)))
 }
 
 // ReadResponseBody reads up to maxBytes from r, returning an error instead of

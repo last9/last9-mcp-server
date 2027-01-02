@@ -87,16 +87,38 @@ Or directly in `settings.json`:
 
 ## Agent Skills
 
-Clients supporting the MCP skills extension discover Last9's bundled investigation, query, dashboard, and alert-authoring skills automatically. Claude Code v2.1.334 or later supports the extension; Team and Enterprise administrators must first enable MCP skills in managed settings. Once enabled, connect the server and use commands such as `/last9:investigate-latency-spike`; no separate skill installation is needed. Skills follow the server's selected toolsets, and write-oriented skills are hidden in read-only mode.
+Install all public Last9 Agent Skills from this single canonical repository:
+
+```bash
+npx skills add last9/last9-mcp-server
+```
+
+Install a single skill or target a specific agent:
+
+```bash
+npx skills add last9/last9-mcp-server --skill telemetry-optimization
+npx skills add last9/last9-mcp-server -a claude-code
+```
+
+| Pack | Skills |
+| --- | --- |
+| **Query & Reference** | `last9-query-languages`, `scoped-log-attribute-discovery`, `last9-cloudwatch`, `last9-logs`, `last9-traces`, `last9-api` |
+| **Investigation & Optimization** | `on-call-runbook`, `investigate-latency-spike`, `diagnose-error-rate`, `exception-root-cause-investigation`, `analyze-slow-queries`, `frontend-performance-investigation`, `telemetry-optimization` |
+| **Dashboards & Alerts** | `last9-dashboards`, `author-alert` |
+| **Instrumentation & Docs** | `otel-instrumentation-audit`, `rum-setup`, `go-agent-install`, `last9-emit-telemetry`, `coding-agent-otel`, `last9-docs` |
+
+Clients supporting the MCP skills extension discover Last9's bundled skills automatically. Claude Code v2.1.334 or later supports the extension; Team and Enterprise administrators must first enable MCP skills in managed settings. Once enabled, connect the server and use commands such as `/last9:investigate-latency-spike`; no separate skill installation is needed. Skills follow the server's selected toolsets, and write-oriented skills are hidden in read-only mode. Standalone skills (`go-agent-install`, `last9-api`, `coding-agent-otel`, `last9-docs`) work even without an MCP server connected and are served under every toolset and read-only mode.
 
 ### Plugins
 
-The generated bundles in [`plugins/`](plugins/) combine the Last9 Agent Skills with the hosted MCP connection. Set `LAST9_ORG_SLUG` to the slug in your Last9 URL before installing; if a client does not expand environment variables in MCP URLs, replace `${LAST9_ORG_SLUG}` in its generated `.mcp.json`.
+The generated bundles in [`plugins/`](plugins/) combine the Last9 Agent Skills with the hosted MCP connection. The Cursor bundle connects to `https://app.last9.io/api/mcp` with the `investigate` toolset and signs in with OAuth. The Claude Code, Codex, and Amp bundles use your organization's URL: set `LAST9_ORG_SLUG` to the slug in your Last9 URL before installing; if a client does not expand environment variables in MCP URLs, replace `${LAST9_ORG_SLUG}` in its generated `.mcp.json`.
 
 - Claude Code: `claude --plugin-dir ./plugins/claude`
 - Cursor: import the repository as a marketplace, then install the `last9` plugin from **Customize**.
-- Codex: copy `plugins/codex/.agents` into the repository, or install the published skills with `npx skills add last9/agent-skills`.
+- Codex: copy `plugins/codex/.agents` into the repository, or install the published skills with `npx skills add last9/last9-mcp-server`.
 - Amp: import `plugins/amp/last9`; its MCP server loads lazily with only the tools referenced by the bundled skills.
+- Client-agnostic rendered skills: [`plugins/skills/`](plugins/skills/) contains every skill with Go template directives pre-rendered and no Go source files, for downstream consumers that fetch skills from this repository.
+- OpenAI: `plugins/openai` is the plugin submission bundle in the portable Agent Plugins layout (root `plugin.json`, `mcp.json` and `skills/`, no hooks). Its `mcp.json` uses the universal OAuth endpoint with the `investigate` toolset, so it needs no `LAST9_ORG_SLUG`, and `skills/` holds only the skills that toolset serves.
 
 The Codex bundle includes an opt-in `PreToolUse` guard for Codex CLI 0.173.0 and newer. After installing the plugin, review and enable its hook when Codex asks you to trust it. The synchronous hook validates Last9 write arguments against schemas generated from `dump-tools` and explicitly denies arguments that fail validation. Read-only tools bypass the guard, and malformed hook events (invalid JSON, a missing or non-string `tool_name`, or a missing or non-object `tool_input`) are ignored without a traceback. Codex may continue a tool call if the hook crashes or exceeds its five-second timeout, so this guard is defense in depth: it does not replace server-side validation, OAuth scopes, or user approval.
 
@@ -234,6 +256,35 @@ The NPM route is easier on Windows — no path management.
 
 </details>
 
+### Deep-Link Targets (`/open/v1`)
+
+`get_resource_link` builds offline versioned `/v2/organizations/{org}/open/v1` URLs from a `target` and typed fields (with `service`, `env`, and RFC3339 `start_time_iso`/`end_time_iso` or `lookback_minutes` top-level, and surface parameters under `params`). Legacy `resource_type` links remain supported unchanged.
+
+| Target | Required | Optional |
+| --- | --- | --- |
+| `service.overview`, `service.operations` | `service` | `env`, `params.cluster`, time window |
+| `service.chart` | `service`, `params.chart` | `params.signal`, `params.series`, `env`, `params.cluster`, time window |
+| `operation.detail` | `service`, `params.operation` | `params.operation_type`, `params.operation_name`, `params.operation_value`, `params.net_peer_name`, `env`, `params.cluster`, time window |
+| `operation.chart` | `service`, `params.operation`, `params.chart` | `params.signal`, `params.series`, operation identity params, `env`, `params.cluster`, time window |
+| `exceptions.overview`, `exceptions.chart` | none (`params.chart` for chart) | `service`, `env`, `params.operation`, `params.operation_type`, `params.exception_type`, `params.exception_type_ref`, `params.signal`, `params.series`, `params.cluster`, time window |
+| `database.detail`, `database.chart` | `params.db_system`, `params.host`, `params.source` (`params.chart` for chart) | `params.signal`, `params.series`, `params.cluster`, time window |
+| `synthetic.detail`, `synthetic.chart` | `params.check_id` (`params.chart` for chart) | `params.signal`, `params.series`, `params.cluster`, time window |
+| `llm.overview`, `llm.chart` | none (`params.chart` for chart) | `env`, `params.signal`, `params.series`, `params.cluster`, time window |
+| `coding_agents.overview`, `coding_agents.chart` | none (`params.chart` for chart) | `params.agent`, `params.signal`, `params.series`, `params.cluster`, time window |
+
+Example:
+
+```json
+{
+  "target": "service.chart",
+  "service": "checkout",
+  "env": "prod",
+  "params": { "chart": "response_time", "signal": "response_time_p95", "cluster": "c1" },
+  "start_time_iso": "2026-12-14T10:40:00Z",
+  "end_time_iso": "2026-12-28T10:40:00Z"
+}
+```
+
 ### Environment Variables
 
 | Variable                     | Default              | Description |
@@ -242,7 +293,12 @@ The NPM route is easier on Windows — no path management.
 | `LAST9_DATASOURCE`           | org default          | Datasource/cluster name — useful when you have multiple Levitate clusters |
 | `LAST9_FAKE_NOW_ISO`         | *(unset)*            | **For evals/replays only; never set in production.** RFC3339 instant (e.g. `2026-01-02T15:04:05Z`) that replaces the current time when resolving relative windows such as `lookback_minutes`, so runs are reproducible. An invalid value is a startup error. Timeouts, caches and token expiry keep using real time |
 | `LAST9_CHANGELOG_FEED_URL`   | *(unset)*            | **For QA only; never set in production.** Overrides the feed URL the `last9.changelog.published` event reads (default `https://last9.io/rss.xml`) |
+| `LAST9_DOCS_INDEX_URL`       | *(unset)*            | **For QA only; never set in production.** Overrides the docs index URL `search_docs` reads (default `https://last9.io/docs-index.json`) |
+| `LAST9_DOCS_INDEX_TTL`       | `1h`                 | **For QA only; never set in production.** Go duration (e.g. `30s`, `0s`) after which `search_docs` refreshes its cached docs index; an invalid or negative value keeps `1h` |
 | `LAST9_API_HOST`             | `app.last9.io`       | Override the API host, also used for dashboard deep links. A bare `host[:port]`; a scheme or path is a startup error |
+| `LAST9_EVENTS_CURSOR_KEY`    | random per process   | Signs event cursors. Standard base64 of exactly 32 bytes (`openssl rand -base64 32`); anything else is a startup error. Use a different value for each key. Unset, cursors stop working when the server restarts |
+| `LAST9_EVENTS_WEBHOOK_KEY`   | random per process   | Encrypts the caller token stored with a webhook subscription. Same format. To keep deliveries working after a restart, set `LAST9_EVENTS_CURSOR_KEY` too; otherwise they stop until the client subscribes again |
+| `LAST9_CONFIRMATION_KEY`     | random per process   | Signs confirmation prompts (deletes and switching a loop to live) and service choices. Same format. Set the same value on every replica, so a prompt can be answered on any of them. Unset, open prompts stop working when the server restarts |
 | `LAST9_TOOLSETS`             | all tools            | Comma-separated toolsets to expose (`logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `rum`, `grafana`, `investigate`, `all`). Alias: `LAST9_MCP_TOOLSETS` |
 | `LAST9_MCP_READ_ONLY`        | `false`              | Set `true` to serve only read-only tools; see [Read-only mode](#read-only-mode). A value that is not a boolean is a startup error. Alias: `LAST9_READ_ONLY` |
 | `LAST9_MCP_ALLOW_WRITE_TOOLS`| —                    | Comma-separated write tools still served in read-only mode. Alias: `LAST9_ALLOW_WRITE_TOOLS` |
@@ -308,9 +364,9 @@ last9-mcp --read-only --allow-write-tools=acknowledge_alert,mute_alert_group
 - `--http` mode and `dump-tools` honor the same flags and env vars: `go run . dump-tools --read-only` prints the read-only surface, with the server instructions it serves in `instructions`.
 - Read tools' descriptions, schemas and results, and the server instructions, never name a hidden write tool. An allowed write tool can still name its hidden siblings (`create_alert` creates a disabled rule that `patch_alert` enables), so allow such pairs together.
 
-Clients that advertise MCP form elicitation are asked to confirm destructive `delete_*` calls, and `set_loop_lifecycle` calls that switch a loop to live, before Last9 is changed. Declining or dismissing the prompt changes nothing. The confirmation state is signed and bound to the tool arguments. For `delete_*`, clients without form elicitation continue to rely on tool annotations and the calling agent's approval flow, and `--disable_elicitation` / `LAST9_DISABLE_ELICITATION=true` disables the prompt when the client already provides its own. For `set_loop_lifecycle`, switching a loop to `action_mode=live` requires form elicitation: clients without it (including pre-2026-07-28 clients over `--http`) or servers started with `--disable_elicitation` refuse the change even when `confirm_live: true` and return the Last9 UI link so the user can switch it there. In `--http` mode only 2026-07-28 clients, which send capabilities with each request, are asked. A confirmation is one-time and held in the issuing process: behind a load balancer with several replicas, route a client's calls to one replica, or a confirmation answered on another replica is rejected and nothing is changed.
+Clients that advertise MCP form elicitation are asked to confirm destructive `delete_*` calls, and `set_loop_lifecycle` calls that switch a loop to live, before Last9 is changed. Declining or dismissing the prompt changes nothing. The confirmation state is signed and bound to the tool arguments. For `delete_*`, clients without form elicitation continue to rely on tool annotations and the calling agent's approval flow, and `--disable_elicitation` / `LAST9_DISABLE_ELICITATION=true` disables the prompt when the client already provides its own. For `set_loop_lifecycle`, switching a loop to `action_mode=live` requires form elicitation: clients without it (including pre-2026-07-28 clients over `--http`) or servers started with `--disable_elicitation` refuse the change even when `confirm_live: true` and return the Last9 UI link so the user can switch it there. In `--http` mode only 2026-07-28 clients, which send capabilities with each request, are asked. A confirmation lasts 15 minutes and works only for the same person, tool and arguments. On servers that do not verify user tokens, all callers count as the same person. Within that time it can be used again, even after a decline. An answer to the go-live question works only while the loop is unchanged since the question; after any change the user is asked again. It works on any replica with the same `LAST9_CONFIRMATION_KEY`.
 
-When `get_service_logs` finds no data for a non-exact service name and the catalog returns two or three close matches, clients that advertise MCP form elicitation are asked to choose the intended service or “None of these.” Accepting a service retries the read with that exact name. Declining, dismissing, or choosing “None of these” runs no additional query. The choice state is signed, one-time, expiring, and bound to the original arguments; clients without form elicitation receive the existing empty-result guidance unchanged. The same `--disable_elicitation` flag disables these questions.
+When `get_service_logs` finds no data for a non-exact service name and the catalog returns two or three close matches, clients that advertise MCP form elicitation are asked to choose the intended service or “None of these.” Accepting a service retries the read with that exact name. Declining, dismissing, or choosing “None of these” runs no additional query. The choice state is signed, valid for 15 minutes, and bound to the person (as described above) and the original arguments; clients without form elicitation receive the existing empty-result guidance unchanged. The same `--disable_elicitation` flag disables these questions.
 
 ---
 
@@ -318,7 +374,7 @@ When `get_service_logs` finds no data for a non-exact service name and the catal
 
 ### Orientation
 
-- **`get_workspace_overview`** — Recommended first call when a request names no service or tool (one that does goes straight to its tool): environments, which signals (logs, traces, metrics) were seen in the last hour, service and alert-group counts, firing alerts, and the current time in one cheap call. A signal not seen in that hour can still have older data, so it stays queryable. A failed sub-call leaves its field `null` and adds an `errors[]` entry. Served under every toolset
+- **`get_workspace_overview`** — Recommended first call when a request names no service or tool (one that does goes straight to its tool): environments, which signals (logs, traces, metrics) were seen in the last hour, service and alert-group counts, the RUM applications that sent data, firing alerts, and the current time in one cheap call. A signal not seen in that hour can still have older data, so it stays queryable. A failed sub-call leaves its field `null` and adds an `errors[]` entry. Served under every toolset
 - **`get_current_time`** — Current time, plus absolute bounds for `last 2h`, `yesterday` or `since yesterday 9am IST`, in any IANA zone or common abbreviation. Served under every toolset
 - **`send_feedback`** — Lets the agent report a clear MCP server defect or missing capability straight to the Last9 team after checking the tool's inputs and guidance; routine query errors, empty results and usage uncertainty are not reported. The server version and, when the client reports it, the client's name and version are attached (over `--http`, from per-request `_meta` clientInfo or the `Mcp-Session-Id` returned by `initialize`). Served under every named toolset and in `--read-only` mode; left out of `investigate`
 
@@ -379,10 +435,10 @@ Point these at a different datasource/cluster than the default by setting `LAST9
 ### Change Events & Alerts
 
 - **`get_change_events`** — Deployments, config changes, rollbacks. Correlate incidents with what changed
-- **`analyze_change_impact`** — Did a change break anything? Compares a service and its direct callers before and after a change: golden signals, APM and trace-attribute deviations, new firing alerts, and a verdict (`regression likely` / `no significant change` / `insufficient data`)
+- **`analyze_change_impact`** — Did a change break anything? Compares a service and its direct callers before and after a change: golden signals, APM and trace-attribute deviations, new firing alerts, and a verdict (`regression likely` / `possible change` / `no significant change` / `insufficient data`)
 - **`get_alert_groups`** — Configured Compass alert groups with metadata labels, team, tier, and rule counts — including groups with zero rules and groups that are not firing
 - **`get_alert_coverage`** — What you are not alerting on: uncovered golden signals, fully disabled or unrouted alert groups, and rules muted too long, each with a suggested fix tool. Read-only.
-- **`get_alert_config`** — Alert rule configurations — searchable by name, severity, type, tags
+- **`get_alert_config`** — Alert rule configurations — searchable by name, severity, type, tags, and paged under 32 KB
 - **`get_entity_kpis`** — Every KPI (id, name, PromQL, unit) on one alert group, including KPIs no rule uses yet — the ids `create_alert` and `validate_alert_expression` need
 - **`create_kpi`** — Create a KPI (PromQL + unit) on an alert group when no existing KPI fits. Create once and keep the returned id
 - **`get_alerts`** — Currently firing alerts within a time window
@@ -509,6 +565,8 @@ export LAST9_PORT=8080
 
 Server starts at `http://localhost:8080/mcp`.
 
+To keep event cursors and webhook subscriptions across restarts, set both `LAST9_EVENTS_CURSOR_KEY` and `LAST9_EVENTS_WEBHOOK_KEY`. If you run more than one replica, give every replica the same keys.
+
 ### Test with curl
 
 The Streamable HTTP handler runs in **stateless** mode, so any request is served independently. An `initialize` handshake and an `Mcp-Session-Id` header are optional — clients that send them still work, and clients can also skip straight to `tools/list` / `tools/call`. `initialize` returns an `Mcp-Session-Id` that encodes the client's `clientInfo` name and version (each cut to 100 characters), so any replica can attribute the client's later requests without shared state. The ID is checked for format only, not signed, so like `clientInfo` the identity it carries is self-reported; a malformed ID is ignored. Every tool is an independent request/response query; the server issues no server→client notifications, so `GET /mcp` (the SSE stream) returns `405`.
@@ -585,7 +643,7 @@ LAST9_HTTP=true ./last9-mcp-server
 
 ### get_workspace_overview
 
-No parameters. Probes the last 60 minutes concurrently, each sub-call with a short timeout, and returns `current_time`, `lookback_minutes`, `environments`, `telemetry` (`logs`/`traces`/`metrics` booleans), `service_count` (distinct services `get_service_summary` ranks, every env), `alert_group_count`, `firing_alert_count` and `errors` (`[{field, error}]`). A field whose sub-call failed is `null` (unknown), never `0` or `false`. The probes are not narrowed by `--toolsets`: toolsets filter which tools are served, and the API token scopes what the server can read.
+No parameters. Probes the last 60 minutes concurrently, each sub-call with a short timeout, and returns `current_time`, `lookback_minutes`, `environments`, `telemetry` (`logs`/`traces`/`metrics` booleans), `service_count` (distinct services `get_service_summary` ranks, every env), `rum_application_count` (distinct RUM application names, every env), `rum_applications` (`[{name, env, platform}]`, one entry per app, env and platform; pass `name` as `app` to the RUM tools), `alert_group_count`, `firing_alert_count` and `errors` (`[{field, error}]`). A field whose sub-call failed is `null` (unknown), never `0` or `false`. The probes are not narrowed by `--toolsets`: toolsets filter which tools are served, and the API token scopes what the server can read.
 
 ### get_current_time
 
@@ -719,7 +777,7 @@ Returns a per-series summary by default: `points`, `missing_points` (availabilit
 - `lookback_minutes` (float, optional): Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional)
 
-When no window is given and `match_query` names one metric (`metric{...}` or `{__name__="metric"}`), an empty 60-minute result is retried once over 4 days; a second text block says which window the result covers.
+When no ISO bounds are given, `lookback_minutes` is unset or 60, and `match_query` names one metric (`metric{...}` or `{__name__="metric"}`), an empty 60-minute result is retried once over 4 days; a second text block says which window the result covers.
 
 ### prometheus_labels
 
@@ -727,7 +785,7 @@ When no window is given and `match_query` names one metric (`metric{...}` or `{_
 - `lookback_minutes` (float, optional): Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional)
 
-Retries an empty single-metric lookup over 4 days, like `prometheus_label_values`.
+Retries an empty single-metric lookup over 4 days, like `prometheus_label_values`. A result holding only `__name__` counts as empty.
 
 ### get_logs
 
@@ -788,7 +846,7 @@ Both thresholds must hold, so a high-volume template whose frequency did not cha
 
 - `query` (string, optional): Name to rank by; adds `similarity` (percent, word order ignored) and sorts by it, then name.
 - `env` / `index` (string, optional): Exact environment and physical index filters.
-- `lookback_minutes` (number, optional): Default: 60. With no window and nothing found, retried once over 4 days (noted).
+- `lookback_minutes` (number, optional): Default: 60. Unset or 60, with no ISO bounds and nothing found, retried once over 4 days (noted).
 - `start_time_iso` / `end_time_iso` (string, optional)
 - `limit` (integer, optional): 1-100, default 10. `total` counts every matching service; `truncated` says `limit` cut the rows.
 - `datasource` (string, optional)
@@ -920,20 +978,24 @@ Returns the trace service's `investigation-evidence/v1` envelope unchanged; the 
 
 Broad results over 30,000 bytes are refused; narrow the window or add a service, environment, or event-name filter. `lookback_minutes` must be positive when provided.
 
+Each event carries `summary` (its `summary` label, else `title`, else `commit_message`) and `change_comment` (`change_comment`, else `comment`); an event with no summary label has `summary_missing: true`.
+
 ### analyze_change_impact
 
 Pass exactly one of `change_event` or `service` + `timestamp`.
 
-- `change_event` (object, optional): One element of `get_change_events` `change_events[]`, unchanged. Uses `metric.service_name` (falling back to legacy `metric.service`), `metric.deployment_environment` and the earliest `values[].timestamp` as fractional Unix seconds.
+- `change_event` (object, optional): One element of `get_change_events` `change_events[]`, unchanged. Uses `metric.service_name` (falling back to legacy `metric.service`), `metric.deployment_environment` and the earliest `values[].timestamp` as fractional Unix seconds. Its `summary` and `change_comment` (else the same labels) are echoed in the report as `change_summary` and `change_comment`.
 - `service` (string, optional): Required with `timestamp` when `change_event` is omitted.
 - `timestamp` (string, optional): RFC3339 or unix seconds, rounded down to the minute.
 - `env` (string, optional): Exact environment. Default: the event's, else all.
 - `baseline_minutes` (integer, optional): Default: 60. Clamped to 30..120.
 - `after_minutes` (integer, optional): Default: `baseline_minutes`. Clamped to 30..120 and capped at now.
 
-`regression likely` when any holds: error rate up at least 1 percentage point, p95 up at least 40%, or throughput (rpm) down at least 50% for the service or one of its top 10 callers, ranked by throughput over both windows together (only with at least 100 requests before the change and, but for throughput, after it; p95 counts only `latency_env`'s requests); an alert for them starts firing after the change and is still firing at the end of the after window (matched case-insensitively by alert group name or a `service`, `service_name` or `service.name` label, else annotation (never free text such as a summary); with `env`, alerts labelled with another environment, ignoring case, are dropped and unlabelled ones are marked `env_match: unlabelled`); a regression from `get_apm_service_deviations`. `insufficient data` when the after window is under 5 minutes (including a change in the future), the service has too few requests, or golden signals, the direct-caller lookup, alerts or `get_apm_service_deviations` failed, wholly or in any query listed in `deviations.apm.unavailable`: missing evidence never yields `no significant change`, and a regression found anyway names what failed. `no significant change` is a valid answer, not a failure. Trace-attribute deviations run only when `env` is set, over at most 15 minutes each side; they explain a verdict but never set one, so skipping them or failing to fetch them leaves it unchanged. Each list keeps 10 items and reports how many it dropped; a failed upstream call leaves an `error` on its section only. Golden-signal latency comes from one environment in both windows, named in `latency_env`: with no `env`, the busiest. Golden-signal error rate counts 5xx and gRPC errors; `deviations.apm` also counts error-status spans and 429s. A caller's signals are its own server spans, so client-only callers show 0 rpm.
+Error rate and p95 are judged against a baseline band: the 5 windows right before the change, each as long as the after window, counting those with at least 100 requests (p95: in `latency_env`), and reported as `baseline_band` (`windows`, `window_minutes`, `min`, `max`, `median`, `mad`) on `error_rate_pct` and `latency_p95_ms`. With at least 3 such windows, `regression likely` needs the after value above the band's max, above median + 3×MAD, and up at least 1 percentage point (error rate) or 15% (p95) over the median; above the max and that move but not median + 3×MAD is `possible change`, which keeps the change a suspect. With fewer windows, or when the band query fails (named in `notes`), the fixed thresholds judge. The band is one range query per signal stepped by the window length, not one query per window.
 
-`regressions` lists one entry per trigger behind `regression likely`, in `reason`'s order, and is `[]` for the other verdicts. Each has `service`, `role` (`changed` or `dependent`), `env`, `metric` (exactly one of `error_rate_pct`, `latency_p95_ms`, `throughput_rpm`, `alert`, `apm_deviation`) and `baseline`/`after` in the metric's unit (%, ms, rpm, or the APM signal's own value; null for `alert`). An `alert` item adds `rule_id` and `state`, the instance's state in the newest alerts-monitor slice of the after window that lists it, always `firing`: an alert that started after the change but resolved by the end of the after window is not a regression, so it files no ticket; it stays in `alerts.started` with its `state`, and `reason` counts it. `env` is the environment the metric was measured in: the requested `env`, else error rate and throughput sum every environment (`env: ""`) while p95 uses the busiest, `latency_env`; an alert uses its own env label and an APM deviation its own env. Every regression is service-wide, so none names an endpoint.
+`regression likely` when any holds: error rate or p95 past its band, else error rate up at least 1 percentage point or p95 up at least 40%; throughput (rpm) down at least 50% for the service or one of its top 10 callers, ranked by throughput over both windows together (only with at least 100 requests before the change and, but for throughput, after it; p95 counts only `latency_env`'s requests); an alert for them starts firing after the change and is still firing at the end of the after window (matched case-insensitively by alert group name or a `service`, `service_name` or `service.name` label, else annotation (never free text such as a summary); with `env`, alerts labelled with another environment, ignoring case, are dropped and unlabelled ones are marked `env_match: unlabelled`); a regression from `get_apm_service_deviations`. `insufficient data` when the after window is under 5 minutes (including a change in the future), the service has too few requests, or golden signals, the direct-caller lookup, alerts or `get_apm_service_deviations` failed, wholly or in any query listed in `deviations.apm.unavailable`: missing evidence never yields `no significant change`, and a regression found anyway names what failed. `no significant change` is a valid answer, not a failure. Trace-attribute deviations run only when `env` is set, over at most 15 minutes each side; they explain a verdict but never set one, so skipping them or failing to fetch them leaves it unchanged. Each list keeps 10 items and reports how many it dropped; a failed upstream call leaves an `error` on its section only. Golden-signal latency comes from one environment in both windows, named in `latency_env`: with no `env`, the busiest. Golden-signal error rate counts 5xx and gRPC errors; `deviations.apm` also counts error-status spans and 429s. A caller's signals are its own server spans, so client-only callers show 0 rpm.
+
+`regressions` lists one entry per trigger behind `regression likely`, in `reason`'s order, and is `[]` for the other verdicts. Each has `service`, `role` (`changed` or `dependent`), `env`, `metric` (exactly one of `error_rate_pct`, `latency_p95_ms`, `throughput_rpm`, `alert`, `apm_deviation`) and `baseline`/`after` in the metric's unit (a regression judged by a band reports the band's median as `baseline`) (%, ms, rpm, or the APM signal's own value; null for `alert`). An `alert` item adds `rule_id` and `state`, the instance's state in the newest alerts-monitor slice of the after window that lists it, always `firing`: an alert that started after the change but resolved by the end of the after window is not a regression, so it files no ticket; it stays in `alerts.started` with its `state`, and `reason` counts it. `env` is the environment the metric was measured in: the requested `env`, else error rate and throughput sum every environment (`env: ""`) while p95 uses the busiest, `latency_env`; an alert uses its own env label and an APM deviation its own env. Every regression is service-wide, so none names an endpoint.
 
 ### get_alert_groups
 
@@ -966,8 +1028,12 @@ Returns compact JSON `{scope, generated_at, complete, summary, counts, groups}`.
 - `rule_type` (string, optional): `static` or `anomaly`.
 - `alert_group_name` / `alert_group_type` / `data_source_name` (string, optional)
 - `tags` (array, optional): All must match (AND logic).
+- `limit` (integer, optional): Rules per page, 1–25. Default: 25.
+- `cursor` (string, optional): The cursor from the previous page, with the same filters. Omit for the first page.
 
-Each rule lists `Recent Evaluations`: 5 one-minute samples, newest first, each labelled by the UTC minute it ends; the newest ends 1–2 minutes before the call, since the monitor fills the latest minute late. `firing`; `ok` = the monitor reported the rule not firing (normal, resolved, pending or empty state, as `is_firing=0` in `get_alert_rule_state`); `unknown` = no monitor row for the rule (not evaluated yet, or that minute's lookup failed, noted at the top of the response), or a row whose state is none of firing, normal, resolved, pending or empty (e.g. `no_data`, `silenced`). Disabled rules show none. When more than 25 enabled rules match, history is omitted for all of them and the response says so.
+The response starts with the total number of matching rules and lists them in rule ID order. A page ends at `limit` rules, or earlier to stay under 32 KB (a single larger rule is still returned whole), and then gives the `cursor` for the next page. Paging resumes after the last rule ID listed, so patching or deleting listed rules between pages does not skip the rest. A cursor used with different filters is refused.
+
+Each rule lists `Recent Evaluations`: 5 one-minute samples, newest first, each labelled by the UTC minute it ends; the newest ends 1–2 minutes before the call, since the monitor fills the latest minute late. `firing`; `ok` = the monitor reported the rule not firing (normal, resolved, pending or empty state, as `is_firing=0` in `get_alert_rule_state`); `unknown` = no monitor row for the rule (not evaluated yet, or that minute's lookup failed, noted at the top of the response), or a row whose state is none of firing, normal, resolved, pending or empty (e.g. `no_data`, `silenced`). Disabled rules show none.
 
 ### get_entity_kpis
 
@@ -1000,14 +1066,14 @@ No MCP tool deletes or edits a KPI (use the Last9 UI), so confirm name, query an
 
 - `start_time` (integer or string, required): Start of the range (inclusive): Unix epoch seconds (`1718000000`) or RFC3339 (`2024-06-10T06:13:20Z`). Epoch milliseconds, microseconds and nanoseconds are converted to seconds; values before 2000-01-01 are rejected. There is no default window: a call without `start_time` or `end_time` returns an error naming them.
 - `end_time` (integer or string, required): End of the range (inclusive), in the same formats.
-- `step` (integer or duration string such as `"5m"`, optional): Resolution in seconds between samples. When omitted, the step gives about 25 samples (at least 60s, or the whole span when it is under a minute), but no more than 3600s unless the 100-sample cap needs a wider one, and always ends with a sample at `end_time`. An explicit `0` is rejected. The number of samples `(floor((end_time - start_time) / step) + 1)` is capped at 100: a finer step is raised to `floor((end_time - start_time) / 100) + 1` and a note says so. Each sample is one upstream call for the rule's state at its timestamp (lookback `min(step, 3600)` seconds), so a firing that starts and resolves between two samples is missed, and any step over 3600s adds a note that the range should be split; to answer "did it fire", use the smallest allowed step, `floor((end_time - start_time) / 100) + 1`. Samples are fetched 5 at a time. If they take longer than 60s, the fetched samples are returned with a partial-result note and unfetched timestamps are omitted; if none were fetched, the tool returns an error with retry guidance.
+- `step` (integer or duration string such as `"5m"`, optional): Resolution in seconds between samples. When omitted, the step gives about 25 samples (at least 60s, or the whole span when it is under a minute), but no more than 3600s unless the 100-sample cap needs a wider one, and always ends with a sample at `end_time`. An explicit `0` is rejected. Samples run from `start_time` every `step` seconds and always end with one at `end_time`, so there are `ceil((end_time - start_time) / step) + 1` of them, capped at 100: a finer step is raised to `ceil((end_time - start_time) / 99)` and a note says so. Each sample is the rule's state at its timestamp (lookback `min(step, 3600)` seconds), so a firing that starts and resolves between two samples is missed, and any step over 3600s adds a note that the range should be split; to answer "did it fire", use the smallest allowed step, `ceil((end_time - start_time) / 99)`. Ranges up to 7 days are fetched in one request to the alert history API. Longer ranges, and backends without that API (HTTP 404, 405 or 501), fall back to one request per sample, 5 at a time; if those take longer than 60s, the fetched samples are returned with a partial-result note and unfetched timestamps are omitted; if none were fetched, the tool returns an error with retry guidance.
 - `alert_group_id` (string, optional): Filter by alert group ID.
 - `rule_name` (string, optional): Regex filter on rule name.
 - `alert_group_name` (string, optional): Regex filter on alert group name.
 - `label_filters` (string, optional): Exact label matches as comma-separated `key=value` pairs, e.g. `cluster=prod,env=staging` (`key:value` is also accepted). Regex (`=~`), negation (`!=`, `!~`) and alternatives (`a|b`) are rejected: make one call per value.
 - `state` (string, optional): Filter by state (e.g. `firing`).
 
-Returns a JSON map of `rule_id -> [{timestamp, is_firing}]`. A timestamp at which a rule is absent from the upstream response is reported as `is_firing=0` — this means "not observed as firing", not a confirmed normal state. Filters that match no rule return `{}` without an error. Adjustments (a coarsened step, an `end_time` up to 15 minutes in the future clamped to now), lookback gaps and partial results are reported in a second `Note:` text block.
+Returns a JSON map of `rule_id -> [{timestamp, is_firing}]`. A timestamp at which a rule is absent from the upstream response is reported as `is_firing=0` — this means "not observed as firing", not a confirmed normal state. With `state`, the history API omits samples in the other state instead. Filters that match no rule return `{}` without an error. Adjustments (a coarsened step, an `end_time` up to 15 minutes in the future clamped to now), lookback gaps and partial results are reported in a second `Note:` text block.
 
 ### get_notification_channels
 
@@ -1128,10 +1194,12 @@ Hands an alert that already has an owner to another user; acknowledge it first i
 Creates a channel; it routes nothing until attached with `attach_notification_channel`. Create once and keep the id; there is no update tool. Returns only `id`, `name`, `type`, and `send_resolved`.
 
 - `name` (string, required): Unique per type; no colon.
-- `type` (string, required): `slack`, `pagerduty`, `opsgenie`, `email`, or `generic_webhook`.
-- `destination` (string, required): Slack Incoming Webhook URL (or channel ID with `slack_app_mode`), PagerDuty routing key, Opsgenie API key, comma-separated work email addresses on any domain, not only the org's (the API rejects personal-provider addresses such as Gmail, and an org on a personal login accepts only its admin's address), or an HTTPS webhook URL.
+- `type` (string, required): `slack`, `msteams`, `pagerduty`, `opsgenie`, `email`, or `generic_webhook`.
+- `destination` (string, required): Slack Incoming Webhook URL (or channel ID with `slack_app_mode`), Microsoft Teams workflow webhook URL on `*.logic.azure.com`, `*.api.powerplatform.com` or `*.webhook.office.com` (or a `19:...@thread.tacv2` / `19:...@thread.skype` channel ID with `msteams_app_mode`), PagerDuty routing key, Opsgenie API key, comma-separated work email addresses on any domain, not only the org's (the API rejects personal-provider addresses such as Gmail, and an org on a personal login accepts only its admin's address), or an HTTPS webhook URL.
 - `slack_app_mode` (boolean, optional): Slack only. Default: false.
-- `mention_handles` (string, optional): Comma-separated, e.g. `user|U123ABC|name`, `special|here`, `special|channel`.
+- `msteams_app_mode` (boolean, optional): `msteams` only. Default: false.
+- `msteams_team_id` (string, optional): `msteams` with `msteams_app_mode` only.
+- `mention_handles` (string, optional): Comma-separated, e.g. `user|U123ABC|name`, `special|here`, `special|channel`. For `msteams`: `user|<Entra user object GUID>|name` or `tag|<id>|name`.
 - `webhook_headers` (object, optional): `generic_webhook` only.
 - `webhook_ca_certificate` (string, optional): `generic_webhook` only; one PEM CA certificate up to 64 KiB.
 - `send_resolved` (boolean, optional): Default: true.

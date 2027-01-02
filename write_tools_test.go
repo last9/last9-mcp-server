@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -110,7 +111,12 @@ var writeToolFixtures = map[string]writeToolFixture{
 		args:  `{"loop_id":"loop-1","status":"published"}`,
 		reads: map[string]string{"/loops/loops/loop-1": `{"id":"loop-1","name":"triage","version":3}`},
 	},
-	"run_loop":    {args: `{"loop_id":"loop-1"}`},
+	"preview_loop": {args: `{"template_slug":"daily-digest"}`},
+	"run_loop":     {args: `{"loop_id":"loop-1"}`},
+	"run_loop_runbook": {
+		args:  `{"runbook":"triage-latency","inputs":{"service":"payments"}}`,
+		reads: map[string]string{"/loops/loops": `{"loops":[{"id":"loop-1","name":"triage","status":"published","enabled":true,"runbook":{"enabled":true,"slug":"triage-latency","allowLiveRun":false,"inputs":[{"name":"service","required":true,"type":"string"}]}}]}`},
+	},
 	"delete_loop": {args: `{"loop_id":"loop-1","confirm":true}`},
 }
 
@@ -204,10 +210,6 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 		}
 	}
 
-	// The production client with a short timeout, so a retrying transport would show.
-	client := *auth.GetHTTPClient()
-	client.Timeout = 300 * time.Millisecond
-
 	for _, name := range writes {
 		fixture, ok := writeToolFixtures[name]
 		if !ok {
@@ -234,8 +236,8 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 				}))
 				defer srv.Close()
 
-				session := connectTestSession(t, writeToolTestConfig(srv.URL), &client)
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				session := connectTestSession(t, writeToolTestConfig(srv.URL), shortWriteTimeoutClient(fixture))
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: json.RawMessage(fixture.args)})
 				if err != nil {
@@ -262,6 +264,46 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 			})
 		}
 	}
+}
+
+// shortWriteTimeoutClient caps only the write request, so a retrying transport shows well
+// inside the call's deadline. Reads keep the normal timeout: on a loaded CI runner a short
+// cap fails the lookup, or the write's connection, before the write reaches the server.
+func shortWriteTimeoutClient(fixture writeToolFixture) *http.Client {
+	client := *auth.GetHTTPClient()
+	client.Transport = writeTimeoutTransport{base: client.Transport, fixture: fixture, timeout: 2 * time.Second}
+	return &client
+}
+
+type writeTimeoutTransport struct {
+	base    http.RoundTripper
+	fixture writeToolFixture
+	timeout time.Duration
+}
+
+func (t writeTimeoutTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if _, _, isRead := t.fixture.read(r); isRead {
+		return t.base.RoundTrip(r)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), t.timeout)
+	resp, err := t.base.RoundTrip(r.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+// cancelOnClose keeps the write's deadline in force until the caller is done reading the body.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelOnClose) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 // A lost chart create response leaves no rule id to disable, so a rule the check finds is live.
@@ -318,6 +360,7 @@ func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 		"create_alert_health_loop":        {"", "{}", `{"loop":{}}`},
 		"update_loop":                     {"", "{}", "<html>ok</html>"},
 		"set_loop_lifecycle":              {"", "{}", "<html>ok</html>"},
+		"preview_loop":                    {"", "{}", "<html>ok</html>"},
 		"run_loop":                        {"", "{}", "<html>ok</html>"},
 	}
 	for name, bodies := range cases {

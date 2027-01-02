@@ -127,6 +127,15 @@ func conditionHasFieldOperator(value any, field string, operators map[string]str
 	return false
 }
 
+// validateQueryWindow rejects windows whose bounds fall in the same second,
+// so callers are told to widen the window instead of reading "no logs found".
+func validateQueryWindow(startMs, endMs int64) error {
+	if endMs/1000 <= startMs/1000 {
+		return fmt.Errorf("start_time_iso must be before end_time_iso (at least 1 second apart); widen the time window before retrying")
+	}
+	return nil
+}
+
 type logJSONRequest struct {
 	req            *mcp.CallToolRequest
 	client         *http.Client
@@ -142,6 +151,9 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	startTime, endTime, err := parseTimeRangeFromArgs(args)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
+	}
+	if err := validateQueryWindow(startTime, endTime); err != nil {
+		return nil, err
 	}
 	resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
 	if err != nil {
@@ -230,14 +242,17 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 
 	serialized := result
 	summarized := false
+	var text string
 	if args.ResponseMode != logResponseModeRaw {
 		kind, items, extractErr := extractResultItems(result)
 		rawResultOverBudget := false
 		var rawSerialized map[string]interface{}
+		var rawText string
 		if extractErr == nil && summaryModeNeedsRawSize(kind, countLogEntriesInResultItems(items)) {
 			rawSerialized = mapsClone(result)
 			projectLogTimes(req, rawSerialized)
-			rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(rawSerialized)}}}
+			rawText = formatJSON(rawSerialized)
+			rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: rawText}}}
 			rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
 			rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
 		}
@@ -250,6 +265,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 			summarized = true
 		} else if rawSerialized != nil {
 			serialized = rawSerialized
+			text = rawText
 		} else {
 			serialized = mapsClone(result)
 			projectLogTimes(req, serialized)
@@ -258,7 +274,9 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		serialized = mapsClone(result)
 		projectLogTimes(req, serialized)
 	}
-	text := formatJSON(serialized)
+	if text == "" {
+		text = formatJSON(serialized)
+	}
 	endProcess(nil)
 
 	// Return the result in MCP format with deep link
@@ -655,9 +673,37 @@ func shouldChunkGetLogsQuery(logjsonQuery interface{}) bool {
 	return !utils.PipelineHasAggregateStage(stages)
 }
 
+var logQueryRetryDelay = 200 * time.Millisecond
+
+func retryableLogQueryStatus(status int) bool {
+	return status == http.StatusBadGateway || status == http.StatusServiceUnavailable
+}
+
+func queryRangeWithRetry(ctx context.Context, client *http.Client, cfg models.Config, in apilogs.QueryRangeInput) (*http.Response, error) {
+	apiClient := last9api.NewClient(client, cfg)
+	resp, err := apilogs.QueryRange(ctx, apiClient, in, apilogs.WithDeadlinePropagation())
+	if err != nil || !retryableLogQueryStatus(resp.StatusCode) {
+		return resp, err
+	}
+	utils.DrainResponseBody(resp.Body)
+	resp.Body.Close()
+
+	timer := time.NewTimer(logQueryRetryDelay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return apilogs.QueryRange(ctx, apiClient, in, apilogs.WithDeadlinePropagation())
+}
+
 func executeLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, logjsonQuery interface{}, startTime, endTime int64, limit int, index string) (map[string]interface{}, error) {
 	in := apilogs.QueryRangeInput{Pipeline: logjsonQuery, StartMs: startTime, EndMs: endTime, Limit: limit, Index: index}
-	resp, err := apilogs.QueryRange(ctx, last9api.NewClient(client, cfg), in, apilogs.WithDeadlinePropagation())
+	resp, err := queryRangeWithRetry(ctx, client, cfg, in)
 	if err != nil {
 		return nil, fmt.Errorf("failed to call log JSON query API: %w", err)
 	}
@@ -803,9 +849,12 @@ func parseTimeRangeFromArgsAt(args GetLogsArgs, now time.Time) (int64, int64, er
 	return startTime.UnixMilli(), endTime.UnixMilli(), nil
 }
 
+// marshalJSON is a test seam: tests wrap it to count how often a payload is serialized.
+var marshalJSON = json.Marshal
+
 // formatJSON formats JSON for display
 func formatJSON(data interface{}) string {
-	bytes, err := json.Marshal(data)
+	bytes, err := marshalJSON(data)
 	if err != nil {
 		return fmt.Sprintf("%v", data)
 	}

@@ -192,6 +192,12 @@ func TestIntegerOrStringArgsKeepNanosecondTimestampsExact(t *testing.T) {
 	var sampled []string
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
+		if r.URL.Path == "/alerts/monitor/history" {
+			sampled = append(sampled, r.URL.Query().Get("start_time"), r.URL.Query().Get("end_time"))
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"rules":{}}`)
+			return
+		}
 		sampled = append(sampled, r.URL.Query().Get("timestamp"))
 		mu.Unlock()
 		_, _ = io.WriteString(w, `{"alert_rules":[]}`)

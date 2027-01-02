@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/signingkeys"
 	"last9-mcp/internal/toolsets"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -30,6 +31,8 @@ type Config struct {
 	// Last9 connection settings
 	RefreshToken string // Refresh token for authentication
 	Region       string // AWS region (e.g., us-east-1, ap-south-1)
+
+	SigningKeys signingkeys.Keys `json:"-"`
 
 	// Rate limiting configuration
 	RequestRateLimit    float64 // Maximum requests per second

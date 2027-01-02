@@ -62,6 +62,8 @@ var logAggregateFieldArgIndexes = map[string][]int{
 	"$uniq":     {0},
 }
 
+const maxInFilterValues = 50
+
 func sanitizeLogJSONQuery(stages []map[string]interface{}) ([]map[string]interface{}, error) {
 	return sanitizeLogJSONQueryPrefixed(stages, "logjson_query")
 }
@@ -135,8 +137,19 @@ func sanitizeLogCondition(value interface{}, path string) (interface{}, error) {
 		}
 		return sanitized, nil
 	case map[string]interface{}:
+		if hasInOrNinKey(typed) && len(typed) > 1 {
+			return expandSiblingLogInCondition(typed, path)
+		}
 		sanitized := make(map[string]interface{}, len(typed))
 		for key, item := range typed {
+			if key == "$in" || key == "$nin" {
+				expandedKey, expandedVal, err := expandLogInCondition(key, item, path+"."+key)
+				if err != nil {
+					return nil, err
+				}
+				sanitized[expandedKey] = expandedVal
+				continue
+			}
 			fieldArgIndex, isFieldOperator := logFilterFieldOperators[key]
 			if isFieldOperator {
 				next, err := sanitizeLogFieldOperatorArgs(item, key, fieldArgIndex, path+"."+key)
@@ -180,6 +193,82 @@ func sanitizeLogCondition(value interface{}, path string) (interface{}, error) {
 	default:
 		return value, nil
 	}
+}
+
+func hasInOrNinKey(m map[string]interface{}) bool {
+	_, hasIn := m["$in"]
+	_, hasNin := m["$nin"]
+	return hasIn || hasNin
+}
+
+func expandSiblingLogInCondition(typed map[string]interface{}, path string) (map[string]interface{}, error) {
+	keys := make([]string, 0, len(typed))
+	for k := range typed {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	entries := make([]interface{}, 0, len(keys))
+	for _, key := range keys {
+		if key == "$in" || key == "$nin" {
+			expandedKey, expandedVal, err := expandLogInCondition(key, typed[key], path+"."+key)
+			if err != nil {
+				return nil, err
+			}
+			entries = append(entries, map[string]interface{}{expandedKey: expandedVal})
+			continue
+		}
+		sanitizedChild, err := sanitizeLogCondition(map[string]interface{}{key: typed[key]}, path)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, sanitizedChild)
+	}
+	return map[string]interface{}{"$and": entries}, nil
+}
+
+func expandLogInCondition(operator string, raw interface{}, path string) (string, interface{}, error) {
+	inShapeErr := func(detailPath string) error {
+		return newLogValidationError(
+			LogValidationInvalidField,
+			detailPath,
+			fmt.Sprintf("invalid %s filter at %s: expected [field, [value1, value2, ...]] with 1 to %d scalar values, or write explicit $or/$and with $eq/$neq", operator, detailPath, maxInFilterValues),
+		)
+	}
+	args, ok := raw.([]interface{})
+	if !ok || len(args) != 2 {
+		return "", nil, inShapeErr(path)
+	}
+	field, ok := args[0].(string)
+	if !ok || strings.TrimSpace(field) == "" {
+		return "", nil, inShapeErr(path)
+	}
+	values, ok := args[1].([]interface{})
+	if !ok || len(values) == 0 || len(values) > maxInFilterValues {
+		return "", nil, inShapeErr(path)
+	}
+
+	eqOp, combiner := "$eq", "$or"
+	if operator == "$nin" {
+		eqOp, combiner = "$neq", "$and"
+	}
+	branches := make([]interface{}, 0, len(values))
+	for i, v := range values {
+		elemPath := fmt.Sprintf("%s[1][%d]", path, i)
+		switch v.(type) {
+		case nil, map[string]interface{}, []interface{}:
+			return "", nil, inShapeErr(elemPath)
+		}
+		sanitizedArgs, err := sanitizeLogFieldOperatorArgs([]interface{}{field, v}, eqOp, 0, elemPath)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(values) == 1 {
+			return eqOp, sanitizedArgs, nil
+		}
+		branches = append(branches, map[string]interface{}{eqOp: sanitizedArgs})
+	}
+	return combiner, branches, nil
 }
 
 func sanitizeLogFieldOperatorArgs(value interface{}, operator string, fieldArgIndex int, path string) (interface{}, error) {

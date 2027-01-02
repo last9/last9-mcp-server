@@ -457,19 +457,21 @@ func runErrorAndCancelSuite(
 		srv.CloseClientConnections()
 		srv.Close()
 		client.CloseIdleConnections()
-		deadline := time.Now().Add(500 * time.Millisecond)
-		for runtime.NumGoroutine() > baseGoroutines+4 && time.Now().Before(deadline) {
+		// Transport connection goroutines exit asynchronously after Close, so
+		// assert on the settled sample rather than a fresh, racy reading.
+		after := runtime.NumGoroutine()
+		for deadline := time.Now().Add(2 * time.Second); after > baseGoroutines+4 && time.Now().Before(deadline); after = runtime.NumGoroutine() {
 			time.Sleep(10 * time.Millisecond)
 		}
 		mu.Lock()
 		gotCanceled := canceled
 		mu.Unlock()
 		t.Logf("%s cancelled_ctx: server_canceled=%d goroutines_before=%d goroutines_after=%d",
-			name, gotCanceled, baseGoroutines, runtime.NumGoroutine())
+			name, gotCanceled, baseGoroutines, after)
 		if gotCanceled == 0 {
 			t.Fatal("expected at least one server handler to observe cancellation")
 		}
-		if after := runtime.NumGoroutine(); after > baseGoroutines+4 {
+		if after > baseGoroutines+4 {
 			t.Fatalf("possible goroutine leak: before=%d after=%d", baseGoroutines, after)
 		}
 	})
@@ -534,7 +536,7 @@ func TestServiceOperationsSummary_JoinEquivalenceEdgeCases(t *testing.T) {
 			opsSumRow(map[string]string{"span_name": "SELECT", "db_system": "postgres", "net_peer_name": "a", "rpc_system": "ignored3"}, "4"),
 		),
 		"http_throughput": opsSumRows(
-			opsSumRow(map[string]string{"span_name": "GET /x", "net_peer_name": "p1", "rpc_system": "http", "db_system": "ignored"}, "7"),
+			opsSumRow(map[string]string{"span_name": "GET /x", "net_peer_name": "p1", "rpc_system": "http", "db_system": "redis"}, "7"),
 			opsSumRow(map[string]string{"span_name": "GET /x", "net_peer_name": "p2", "rpc_system": "grpc"}, "8"),
 		),
 		"http_respTime": opsSumRows(
@@ -579,7 +581,7 @@ func TestServiceOperationsSummary_JoinEquivalenceEdgeCases(t *testing.T) {
 			ResponseTime: map[string]float64{"p95": 34, "p90": 0, "p50": 0, "avg": 0, "max": 0},
 		},
 		{
-			Name: "GET /x", ServiceName: "checkout", Env: "prod", NetPeerName: "p1", RPCSystem: "http", Throughput: 7,
+			Name: "GET /x", ServiceName: "checkout", Env: "prod", DBSystem: "redis", NetPeerName: "p1", RPCSystem: "http", Throughput: 7,
 			ResponseTime: map[string]float64{"p95": 0, "p90": 45, "p50": 0, "avg": 0, "max": 0},
 		},
 		{
@@ -596,6 +598,16 @@ func TestServiceOperationsSummary_JoinEquivalenceEdgeCases(t *testing.T) {
 		},
 	}
 
+	for i := range got.Operations {
+		if got.Operations[i].URL == "" {
+			t.Fatalf("operation %d (%s) missing deep-link URL", i, got.Operations[i].Name)
+		}
+		if got.Operations[i].OperationType == "" {
+			t.Fatalf("operation %d (%s) missing operation_type", i, got.Operations[i].Name)
+		}
+		got.Operations[i].URL = ""
+		got.Operations[i].OperationType = ""
+	}
 	if !reflect.DeepEqual(got.Operations, want) {
 		t.Fatalf("operations mismatch\ngot:  %+v\nwant: %+v", got.Operations, want)
 	}

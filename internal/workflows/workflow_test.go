@@ -33,7 +33,7 @@ func lineStartingWith(t *testing.T, text, prefix string) string {
 
 // assertChecksRecentChange requires get_service_performance_details, then
 // get_change_events, then analyze_change_impact, and both verdict rules: only
-// `no significant change` clears a change; `insufficient data` is missing evidence.
+// `no significant change` clears a change; `possible change` and `insufficient data` keep it a suspect.
 func assertChecksRecentChange(t *testing.T, name, text string) {
 	t.Helper()
 	perf := strings.Index(text, "get_service_performance_details")
@@ -42,7 +42,7 @@ func assertChecksRecentChange(t *testing.T, name, text string) {
 	if perf < 0 || !(perf < events && events < impact) {
 		t.Fatalf("%s: want get_service_performance_details, then get_change_events, then analyze_change_impact:\n%s", name, text)
 	}
-	for _, rule := range []string{"`no significant change` rules the change out", "`insufficient data` does not"} {
+	for _, rule := range []string{"`no significant change` rules the change out", "`possible change` and `insufficient data` do not"} {
 		if !strings.Contains(text, rule) {
 			t.Fatalf("%s: the prompt must say %q:\n%s", name, rule, text)
 		}
@@ -202,6 +202,33 @@ func TestErrorWorkflowsRenderTheSharedLogNoveltyText(t *testing.T) {
 		if !strings.Contains(got, shared.String()) {
 			t.Errorf("%s should render the shared logNovelty text verbatim:\n%s", name, got)
 		}
+	}
+}
+
+// Models skipped the novelty calls once exceptions or traces looked
+// explanatory, and passed severity_filters on body-severity services, which
+// returns zero error lines. Eval-measured wording; keep it verbatim.
+func TestLogNoveltyIsMandatoryAndForbidsSeverityFiltersOnBodySeverity(t *testing.T) {
+	partials := template.Must(template.New("partials").Parse(prompts.WorkflowPartials))
+	var out bytes.Buffer
+	if err := partials.ExecuteTemplate(&out, "logNovelty", map[string]string{"service": "checkout", "env": "prod", "time": "1h"}); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"ALWAYS make both calls below over 1h, in order, before any get_logs or get_service_logs call",
+		"never skip them even when exceptions, traces, or metrics already explain the errors",
+		`When severity_set is none or partial, FILTER is body_filters=["error", "exception", "fatal"] and NEVER pass severity_filters`,
+		// In read-only runs a one-directional NEVER led models to send body_filters on severity_set "all" services.
+		`When severity_set is "all", FILTER is severity_filters=["error", "fatal", "critical"] and NEVER pass body_filters`,
+		`If severity_set is none or partial and the service's error lines carry none of the body words, omit body_filters`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("logNovelty should contain %q:\n%s", want, got)
+		}
+	}
+	if check, filter := strings.Index(got, "Check profile.signal_shape.severity_set first"), strings.Index(got, "FILTER is"); check < 0 || filter < check {
+		t.Errorf("logNovelty should check severity_set before choosing FILTER:\n%s", got)
 	}
 }
 
