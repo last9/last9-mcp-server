@@ -13,7 +13,7 @@ import (
 const ackClaimJSON = `{"owner_user_id":"u1","owner_name":"A","owner_email":"a@x.io","claimed_by_user_id":"u1","claimed_at":7,"muted_until":0}`
 
 // ackMonitorJSON lists the alert runAck targets by default, so the existence check passes.
-const ackMonitorJSON = `{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static"}]}`
+const ackMonitorJSON = `{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","state":"firing"}]}`
 
 type ackServer struct {
 	*httptest.Server
@@ -98,12 +98,35 @@ func TestAcknowledgeAlertRefusesAlertNotInMonitor(t *testing.T) {
 
 func TestAcknowledgeAlertMatchesMonitorCaseInsensitively(t *testing.T) {
 	s := newAckServer(t, 0, "")
-	s.monitor = `{"alert_rules":[{"alert_group_id":"G","rule_id":"R","rule_type":"Static"}]}`
+	s.monitor = `{"alert_rules":[{"alert_group_id":"G","rule_id":"R","rule_type":"Static","state":"FIRING"}]}`
 	if text, isErr, err := runAck(s, AcknowledgeAlertArgs{}); err != nil || isErr || s.path != "/alert-episode-claims/claim" {
 		t.Fatalf("text=%s isErr=%v err=%v claim path=%s", text, isErr, err, s.path)
 	}
 	if s.monitorQuery.Get("window") != "3600" || s.monitorQuery.Get("timestamp") == "" {
 		t.Fatalf("monitor query = %v", s.monitorQuery)
+	}
+}
+
+func TestAcknowledgeAlertRequiresFiringRule(t *testing.T) {
+	for _, state := range []string{"firing", "normal", "resolved", "pending", "silenced"} {
+		t.Run(state, func(t *testing.T) {
+			s := newAckServer(t, 0, "")
+			s.monitor = `{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","state":"` + state + `"}]}`
+
+			text, isErr, err := runAck(s, AcknowledgeAlertArgs{})
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			if state == "firing" {
+				if isErr || s.path != "/alert-episode-claims/claim" {
+					t.Fatalf("text=%s isErr=%v claim path=%s", text, isErr, s.path)
+				}
+				return
+			}
+			if !isErr || !strings.Contains(text, "nothing was changed") || s.path != "" {
+				t.Fatalf("text=%s isErr=%v claim path=%s", text, isErr, s.path)
+			}
+		})
 	}
 }
 
@@ -122,6 +145,32 @@ func TestAcknowledgeAlertUnack(t *testing.T) {
 		s.body != `{"alert_group_id":"g","rule_id":"r","rule_type":"static"}` {
 		t.Fatalf("text=%s isErr=%v err=%v path=%s body=%s", text, isErr, err, s.path, s.body)
 	}
+}
+
+func TestClaimMutationsLinkToAlertRule(t *testing.T) {
+	want := expectedAlertLink{URL: "https://app.last9.io/v2/organizations//alerting/groups?group_id=g&rule=r", Label: "Open alert"}
+	for _, action := range []string{"ack", "unack"} {
+		t.Run(action, func(t *testing.T) {
+			s := newAckServer(t, 0, "")
+			res, _, err := NewAcknowledgeAlertHandler(s.Client(), testAlertMutationConfig(s.URL))(context.Background(), nil, AcknowledgeAlertArgs{
+				AlertGroupID: "g", RuleID: "r", RuleType: "static", Action: action,
+			})
+			if err != nil || res.IsError {
+				t.Fatalf("res=%v err=%v", res, err)
+			}
+			assertAlertLinkMeta(t, res, want)
+		})
+	}
+	t.Run("reassign", func(t *testing.T) {
+		s := newReassignServer(t, 0, "")
+		res, _, err := NewReassignAlertHandler(s.Client(), testAlertMutationConfig(s.URL))(context.Background(), nil, ReassignAlertArgs{
+			AlertGroupID: "g", RuleID: "r", RuleType: "static", OwnerUserID: "u2",
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("res=%v err=%v", res, err)
+		}
+		assertAlertLinkMeta(t, res, want)
+	})
 }
 
 func TestAcknowledgeAlertValidation(t *testing.T) {
