@@ -148,7 +148,7 @@ func NewGetHostsHandler(client *http.Client, cfg models.Config) func(context.Con
 			return nil, nil, err
 		}
 		return &mcp.CallToolResult{
-			Meta:    deeplink.ToMeta(dl.BuildHostLink("", startSec*1000, endSec*1000)),
+			Meta:    deeplink.ToMeta(dl.BuildHostLink(deeplink.HostLinkParams{}, startSec*1000, endSec*1000)),
 			Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}},
 		}, nil, nil
 	}
@@ -158,12 +158,16 @@ func mergeHostSummaries(unameRes, cpuRes, memRes []prom.InstantSeries, hostFilte
 	// Clusters can reuse instance addresses, so the cluster is part of a host's identity.
 	type key struct{ cluster, instance string }
 	byHost := map[key]*HostSummary{}
+	jobs := map[key]string{}
 	ensure := func(m map[string]string) *HostSummary {
 		inst := m["instance"]
 		if inst == "" {
 			inst = m["nodename"]
 		}
 		k := key{cluster: m["cluster"], instance: inst}
+		if job := m["job"]; job != "" {
+			jobs[k] = job
+		}
 		if h, ok := byHost[k]; ok {
 			return h
 		}
@@ -176,7 +180,6 @@ func mergeHostSummaries(unameRes, cpuRes, memRes []prom.InstantSeries, hostFilte
 			Instance: inst,
 			Cluster:  m["cluster"],
 			OS:       m["sysname"],
-			URL:      dl.BuildHostLink(name, fromMs, toMs),
 		}
 		byHost[k] = h
 		return h
@@ -189,7 +192,6 @@ func mergeHostSummaries(unameRes, cpuRes, memRes []prom.InstantSeries, hostFilte
 		h := ensure(s.Metric)
 		if n := s.Metric["nodename"]; n != "" {
 			h.Host = n
-			h.URL = dl.BuildHostLink(n, fromMs, toMs)
 		}
 		if osName := s.Metric["sysname"]; osName != "" {
 			h.OS = osName
@@ -216,10 +218,11 @@ func mergeHostSummaries(unameRes, cpuRes, memRes []prom.InstantSeries, hostFilte
 
 	needle := strings.ToLower(strings.TrimSpace(hostFilter))
 	out := make([]HostSummary, 0, len(byHost))
-	for _, h := range byHost {
+	for k, h := range byHost {
 		if needle != "" && !strings.Contains(strings.ToLower(h.Host), needle) && !strings.Contains(strings.ToLower(h.Instance), needle) {
 			continue
 		}
+		h.URL = dl.BuildHostLink(deeplink.HostLinkParams{Name: h.Host, Instance: h.Instance, Job: jobs[k]}, fromMs, toMs)
 		out = append(out, *h)
 	}
 	sort.Slice(out, func(i, j int) bool {

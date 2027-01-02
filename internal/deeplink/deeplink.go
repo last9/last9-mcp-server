@@ -532,15 +532,29 @@ func (b *Builder) BuildKubernetesLink(cluster, namespace string) string {
 	return u
 }
 
+// HostLinkParams identifies one host for BuildHostLink. The zero value links
+// to the Hosts list.
+type HostLinkParams struct {
+	Name     string // path segment, e.g. the nodename
+	Instance string // instance label; the detail page queries by it (hostIP)
+	Job      string // scrape job; the detail page picks its queries by it
+}
+
 // BuildHostLink creates a deep link to Hosts or Host Details.
-func (b *Builder) BuildHostLink(host string, fromMs, toMs int64) string {
+func (b *Builder) BuildHostLink(h HostLinkParams, fromMs, toMs int64) string {
 	route := RouteHosts
-	if strings.TrimSpace(host) != "" {
-		route += "/" + url.PathEscape(strings.TrimSpace(host))
+	if name := strings.TrimSpace(h.Name); name != "" {
+		route += "/" + url.PathEscape(name)
 	}
 	params := url.Values{}
 	if b.clusterID != "" {
 		params.Set("cluster", b.clusterID)
+	}
+	if inst := strings.TrimSpace(h.Instance); inst != "" {
+		params.Set("hostIP", inst)
+	}
+	if job := strings.TrimSpace(h.Job); job != "" {
+		params.Set("job", job)
 	}
 	if fromMs > 0 && toMs > 0 {
 		params.Set("from", fmt.Sprintf("%d", fromMs/1000))
