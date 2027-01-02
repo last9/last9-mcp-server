@@ -41,8 +41,8 @@ func normalizeTransformStage(stage map[string]interface{}, path string) error {
 	return nil
 }
 
-// validateSplitIndex rejects a zero $split index: indexes are one-based, so 0
-// selects no element and every row silently gets an empty value.
+// validateSplitIndex rejects a zero $split index: indexes are one-based, and
+// the API answers 0 with a bare "invalid JSON pipeline" that names neither.
 func validateSplitIndex(function interface{}, path string) error {
 	fn, ok := function.(map[string]interface{})
 	if !ok {
