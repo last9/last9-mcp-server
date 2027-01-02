@@ -283,9 +283,8 @@ func logTableModule(t *testing.T) string {
 }
 
 // logTableDOM is a minimal DOM for running the log table module under node.
-// focus() and press() model a keyboard user: only a native button takes focus,
-// and Enter or Space clicks the focused one, bubbling to its ancestors'
-// handlers. A button a redraw detached has lost focus, so pressing fails.
+// focus() and press() model a keyboard user: only native buttons take focus, and
+// Enter/Space clicks and bubbles; pressing a button a redraw detached fails.
 const logTableDOM = `
 let listener;
 const messages=[];
@@ -431,10 +430,9 @@ for(const [content,want] of [[{mode:'aggregate',result_type:'matrix',columns:[],
 `)
 }
 
-// Expanding a row or pattern, filtering by severity and sorting a column must
-// work from the keyboard: every clickable element is a native button or contains
-// exactly one, that button reports its state through aria-expanded, aria-pressed
-// or the header's aria-sort, and it keeps focus across the redraw it triggers.
+// Row and pattern expansion, severity filters and column sorting must work from
+// the keyboard: each clickable is or holds one native button that reports state
+// (aria-expanded, aria-pressed, aria-sort) and keeps focus across its redraw.
 func TestLogTableControlsWorkFromKeyboard(t *testing.T) {
 	runLogTable(t, `
 const view=elements['#view'];
