@@ -314,15 +314,17 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 		if err := expandTraceInOperators(condition, path, false); err != nil {
 			return nil, err
 		}
+		// Validate before splitting: flattening drops an empty $and, which
+		// would silently widen the filter instead of rejecting it.
+		if err := validateTraceFilterCondition(condition, path); err != nil {
+			return nil, err
+		}
 		flat, err := splitFiltersElement(condition, path)
 		if err != nil {
 			return nil, err
 		}
 		for _, cond := range flat {
 			rewriteLegacyDotNotationFields(cond)
-			if err := validateTraceFilterCondition(cond, path); err != nil {
-				return nil, err
-			}
 			if err := validateFilterFields(cond, path, traceValidationContext{}); err != nil {
 				return nil, err
 			}

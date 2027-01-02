@@ -266,3 +266,21 @@ func TestSanitizeTraceFilterConditions_FoldOutputIsDeterministic(t *testing.T) {
 		t.Fatal("determinism loop never ran")
 	}
 }
+
+// An empty conjunction must be rejected, not flattened away: dropping it would
+// silently widen the analysed cohort.
+func TestSanitizeTraceFilterConditions_RejectsEmptyConjunctionsBeforeFlattening(t *testing.T) {
+	cases := map[string]map[string]interface{}{
+		"empty $and":  {"$and": []interface{}{}},
+		"empty $AND":  {"$AND": []interface{}{}},
+		"nested $and": {"$and": []interface{}{map[string]interface{}{"$And": []interface{}{}}}},
+	}
+	for name, condition := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := SanitizeTraceFilterConditions([]map[string]interface{}{condition}, "filters")
+			if err == nil || !strings.Contains(err.Error(), "non-empty array") {
+				t.Fatalf("want empty-conjunction error, got %v (conditions %v)", err, got)
+			}
+		})
+	}
+}
