@@ -315,15 +315,15 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		},
 	}
 	if summarized {
-		return withResolutionNote(boundResult(full, cfg.MCPServerInfo))(note)
+		return boundResult(full, note, cfg.MCPServerInfo)
 	}
 	kind, items, err := extractResultItems(result)
 	if err != nil || kind != "streams" {
-		return withResolutionNote(full, nil)(note)
+		return withNote(full, note), nil
 	}
 	count := countLogEntriesInResultItems(items)
-	budget := rawResultBudget{count: count, responseMode: args.ResponseMode}
-	return withResolutionNote(boundRawResult(full, budget, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
+	budget := rawResultBudget{count: count, responseMode: args.ResponseMode, note: note}
+	return boundRawResult(full, budget, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
 		limited := mapsClone(result)
 		data := mapsClone(result["data"].(map[string]interface{}))
 		data["result"] = truncateResultItemsByEntryLimit(items, n)
@@ -333,24 +333,13 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		limited["l9_guidance"] = map[string]any{"message": rawLimitHint(n, count, effectiveGetLogsResultLimit(cfg, args.Limit))}
 		projectLogTimes(req, limited)
 		return &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(limited)}}}, nil
-	}))(note)
+	})
 }
 
 // serviceDiscoveryIndex reports whether service-name discovery can scope
 // itself to index: the default index or a physical index by name.
 func serviceDiscoveryIndex(index string) bool {
 	return index == "" || strings.HasPrefix(index, "physical_index:")
-}
-
-// withResolutionNote appends the closest-match disclosure, if any, after the
-// bounded payload so size limits never cut it.
-func withResolutionNote(res *mcp.CallToolResult, err error) func(note string) (*mcp.CallToolResult, error) {
-	return func(note string) (*mcp.CallToolResult, error) {
-		if err == nil && res != nil && note != "" {
-			res.Content = append(res.Content, &mcp.TextContent{Text: note})
-		}
-		return res, err
-	}
 }
 
 func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, logjsonQuery interface{}, startTime, endTime int64, args GetLogsArgs) (map[string]interface{}, error) {

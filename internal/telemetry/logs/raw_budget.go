@@ -3,6 +3,7 @@ package logs
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -17,9 +18,13 @@ type rawResultBudget struct {
 	responseMode string
 	// upperBound, when positive, caps the prefix search below count.
 	upperBound int
+	// note, when set, is a trailing text block every result keeps; it counts
+	// against the byte limit like the payload does.
+	note string
 }
 
-func boundResult(full *mcp.CallToolResult, info *mcp.Implementation) (*mcp.CallToolResult, error) {
+func boundResult(full *mcp.CallToolResult, note string, info *mcp.Implementation) (*mcp.CallToolResult, error) {
+	full = withNote(full, note)
 	n, err := rawResultSize(full, info)
 	if err != nil {
 		return nil, err
@@ -27,10 +32,11 @@ func boundResult(full *mcp.CallToolResult, info *mcp.Implementation) (*mcp.CallT
 	if n <= maxRawResultBytes {
 		return full, nil
 	}
-	return oversizedMetadataResult(info)
+	return oversizedMetadataResult(note, info)
 }
 
 func boundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.Implementation, prefix func(int) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
+	full = withNote(full, budget.note)
 	if !textContentExceedsRawLimit(full) {
 		n, err := rawResultSize(full, info)
 		if err != nil {
@@ -52,6 +58,7 @@ func boundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.
 		if err != nil {
 			return nil, err
 		}
+		candidate = withNote(candidate, budget.note)
 		if mid == 1 {
 			first = candidate
 		}
@@ -83,7 +90,15 @@ func boundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.
 		}
 		message += "To avoid returning whole log bodies, use get_logs with a pipeline that parses and aggregates or selects specific fields. You can also open logs in the UI."
 	}
-	fallback := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
+	return fallbackResult(message, budget.note, info)
+}
+
+func oversizedMetadataResult(note string, info *mcp.Implementation) (*mcp.CallToolResult, error) {
+	return fallbackResult("No log entries returned because response metadata exceeds the 32000-byte response limit. Open logs in the UI.", note, info)
+}
+
+func fallbackResult(message, note string, info *mcp.Implementation) (*mcp.CallToolResult, error) {
+	fallback := withNote(&mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}, note)
 	n, err := rawResultSize(fallback, info)
 	if err != nil {
 		return nil, err
@@ -94,16 +109,15 @@ func boundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.
 	return fallback, nil
 }
 
-func oversizedMetadataResult(info *mcp.Implementation) (*mcp.CallToolResult, error) {
-	fallback := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "No log entries returned because response metadata exceeds the 32000-byte response limit. Open logs in the UI."}}}
-	n, err := rawResultSize(fallback, info)
-	if err != nil {
-		return nil, err
+// withNote returns result with note appended as its own text block, leaving
+// result itself unchanged so callers can reuse it.
+func withNote(result *mcp.CallToolResult, note string) *mcp.CallToolResult {
+	if note == "" || result == nil {
+		return result
 	}
-	if n > maxRawResultBytes {
-		return nil, fmt.Errorf("server metadata exceeds the 32000-byte log response limit")
-	}
-	return fallback, nil
+	noted := *result
+	noted.Content = append(slices.Clip(result.Content), &mcp.TextContent{Text: note})
+	return &noted
 }
 
 type countingWriter struct{ n int }

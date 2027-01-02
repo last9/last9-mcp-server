@@ -291,15 +291,13 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			},
 		}
 		if summarized {
-			bounded, err := boundResult(full, cfg.MCPServerInfo)
-			res, err := withResolutionNote(bounded, err)(note)
+			res, err := boundResult(full, note, cfg.MCPServerInfo)
 			return res, nil, err
 		}
-		bounded, err := boundServiceLogsRawResult(full, serviceLogsBoundRequest{
+		res, err := boundServiceLogsRawResult(full, serviceLogsBoundRequest{
 			req: req, logs: logs, rows: rawRows, rowsComplete: rawRowsComplete,
-			meta: meta, query: logjsonQuery, bounds: bounds, limit: limit, info: cfg.MCPServerInfo, args: args,
+			meta: meta, query: logjsonQuery, bounds: bounds, limit: limit, info: cfg.MCPServerInfo, args: args, note: note,
 		})
-		res, err := withResolutionNote(bounded, err)(note)
 		return res, nil, err
 	}
 }
@@ -315,6 +313,7 @@ type serviceLogsBoundRequest struct {
 	limit        int
 	info         *mcp.Implementation
 	args         GetServiceLogsArgs
+	note         string
 }
 
 func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundRequest) (*mcp.CallToolResult, error) {
@@ -341,7 +340,7 @@ func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundReque
 			limitedMeta["last9/coverage"] = coverage
 		}
 	}
-	budget := rawResultBudget{count: count, responseMode: r.args.ResponseMode, upperBound: upperBound}
+	budget := rawResultBudget{count: count, responseMode: r.args.ResponseMode, upperBound: upperBound, note: r.note}
 	return boundRawResult(full, budget, r.info, func(n int) (*mcp.CallToolResult, error) {
 		limited := *r.logs
 		limited.Logs = r.logs.Logs[:n]
