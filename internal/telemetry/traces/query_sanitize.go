@@ -1039,13 +1039,14 @@ func sanitizeTraceAggregateFunctionFields(function map[string]interface{}, path 
 }
 
 func validateTraceQuantileFunction(function map[string]interface{}, path string) error {
-	err := telemetry.ValidateQuantileFunction(function, path)
-	if err == nil {
-		return nil
+	for _, name := range []string{"$quantile", "$quantile_exact"} {
+		if err := telemetry.ValidateQuantileArgs(function, name, path); err != nil {
+			return &tracePipelineError{
+				category: traceCategoryInvalidField,
+				path:     err.Path,
+				msg:      err.Error(),
+			}
+		}
 	}
-	return &tracePipelineError{
-		category: traceCategoryInvalidField,
-		path:     err.Path,
-		msg:      err.Error(),
-	}
+	return nil
 }
