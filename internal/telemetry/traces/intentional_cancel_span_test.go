@@ -50,6 +50,7 @@ func TestGetTraces_IntentionalSiblingCancelSpanStatus(t *testing.T) {
 
 		olderStarted := make(chan struct{})
 		var olderOnce sync.Once
+		release := make(chan struct{})
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// 1970-01-01T01:30:00Z in seconds is 5400; the newest chunk has end=5400.
@@ -68,10 +69,12 @@ func TestGetTraces_IntentionalSiblingCancelSpanStatus(t *testing.T) {
 			olderOnce.Do(func() { close(olderStarted) })
 			select {
 			case <-r.Context().Done():
+			case <-release:
 			case <-time.After(5 * time.Second):
 			}
 		}))
 		defer srv.Close()
+		defer close(release)
 
 		handler := NewGetTracesHandler(auth.WrapHTTPClientTracing(srv.Client()), testChunkTracesConfig(srv.URL))
 		result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetTracesArgs{
@@ -89,8 +92,6 @@ func TestGetTraces_IntentionalSiblingCancelSpanStatus(t *testing.T) {
 			t.Fatalf("expected non-error tool result, got %+v", result)
 		}
 
-		srv.CloseClientConnections()
-		srv.Close()
 		spans := waitForEndedSpans(t, recorder, 2)
 		for _, sp := range spans {
 			if sp.Status().Code == codes.Error {
@@ -104,15 +105,18 @@ func TestGetTraces_IntentionalSiblingCancelSpanStatus(t *testing.T) {
 
 		started := make(chan struct{})
 		var startedOnce sync.Once
+		release := make(chan struct{})
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			startedOnce.Do(func() { close(started) })
 			select {
 			case <-r.Context().Done():
+			case <-release:
 			case <-time.After(5 * time.Second):
 			}
 		}))
 		defer srv.Close()
+		defer close(release)
 
 		callerCtx, callerCancel := context.WithCancel(context.Background())
 		handler := NewGetTracesHandler(auth.WrapHTTPClientTracing(srv.Client()), testChunkTracesConfig(srv.URL))
@@ -141,8 +145,6 @@ func TestGetTraces_IntentionalSiblingCancelSpanStatus(t *testing.T) {
 		if out.err == nil && (out.result == nil || !out.result.IsError) {
 			t.Fatal("expected error or IsError tool result after caller cancel")
 		}
-		srv.CloseClientConnections()
-		srv.Close()
 
 		spans := waitForEndedSpans(t, recorder, 1)
 		sawError := false
