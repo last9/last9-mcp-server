@@ -129,6 +129,80 @@ func TestGetProfileDiffHandler_ReportsOriginalFailure(t *testing.T) {
 	}
 }
 
+// A window without samples has no function shares, so comparing against it
+// must report the missing window instead of a 0% <-> 100% shift.
+func TestGetProfileDiffHandler_EmptyWindow(t *testing.T) {
+	work := map[string]any{"StackHash": "1", "Frames": "work" + FrameDelimiter + "main", "samples": float64(100)}
+	cases := []struct {
+		name         string
+		baseline     []map[string]any
+		comparison   []map[string]any
+		wantNoData   []string
+		wantSummary  string
+		wantFunction bool
+	}{
+		{name: "empty baseline", comparison: []map[string]any{work}, wantNoData: []string{"baseline"}, wantSummary: "baseline window"},
+		{name: "empty comparison", baseline: []map[string]any{work}, wantNoData: []string{"comparison"}, wantSummary: "comparison window"},
+		{name: "both empty", wantNoData: []string{"baseline", "comparison"}, wantSummary: "baseline and comparison windows"},
+		{name: "identical populated", baseline: []map[string]any{work}, comparison: []map[string]any{work}, wantFunction: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				rows := tc.comparison
+				if strings.Contains(r.URL.Query().Get("start"), "10:00:00") {
+					rows = tc.baseline
+				}
+				_, _ = w.Write(dataframeBody(rows...))
+			}))
+			defer server.Close()
+
+			res, _, err := NewGetProfileDiffHandler(server.Client(), testCfg(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetProfileDiffArgs{
+				Service:                "api",
+				BaselineStartTimeISO:   "2026-06-30T10:00:00Z",
+				BaselineEndTimeISO:     "2026-06-30T10:30:00Z",
+				ComparisonStartTimeISO: "2026-06-30T11:00:00Z",
+				ComparisonEndTimeISO:   "2026-06-30T11:30:00Z",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res == nil || res.IsError {
+				t.Fatalf("unexpected error result: %+v", res)
+			}
+			var parsed struct {
+				NoDataWindows []string       `json:"no_data_windows"`
+				Summary       string         `json:"summary"`
+				Functions     []DiffFunction `json:"functions"`
+			}
+			if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &parsed); err != nil {
+				t.Fatalf("unmarshal response: %v", err)
+			}
+			if strings.Join(parsed.NoDataWindows, ",") != strings.Join(tc.wantNoData, ",") {
+				t.Fatalf("no_data_windows = %v, want %v", parsed.NoDataWindows, tc.wantNoData)
+			}
+			if !tc.wantFunction {
+				if len(parsed.Functions) != 0 {
+					t.Fatalf("expected no shifts against an empty window, got %+v", parsed.Functions)
+				}
+				if !strings.Contains(parsed.Summary, tc.wantSummary) {
+					t.Fatalf("summary = %q, want it to name the %s", parsed.Summary, tc.wantSummary)
+				}
+				return
+			}
+			for _, fn := range parsed.Functions {
+				if fn.DeltaPct != 0 || fn.DeltaSelf != 0 {
+					t.Fatalf("identical windows must not shift: %+v", fn)
+				}
+			}
+			if len(parsed.Functions) == 0 {
+				t.Fatal("expected functions for populated windows")
+			}
+		})
+	}
+}
+
 func TestGetProfileDiffHandler_Validation(t *testing.T) {
 	handler := NewGetProfileDiffHandler(http.DefaultClient, testCfg("http://127.0.0.1"))
 	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetProfileDiffArgs{}); err == nil {
