@@ -277,6 +277,10 @@ func upsertJSONMCPServer(path string, entry map[string]any) error {
 		if err := json.Unmarshal(data, &root); err != nil {
 			return fmt.Errorf("parse existing JSON: %w", err)
 		}
+		// A file holding only `null` decodes to a nil map; treat it like an empty file.
+		if root == nil {
+			root = map[string]any{}
+		}
 	} else if err != nil && !os.IsNotExist(err) {
 		return err
 	}
