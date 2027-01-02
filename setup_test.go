@@ -95,6 +95,23 @@ func TestParseSetupOptionsRejectsUnservableFlags(t *testing.T) {
 	}
 }
 
+func TestRunSetupHelpSucceeds(t *testing.T) {
+	for _, arg := range []string{"--help", "-h"} {
+		t.Run(arg, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if err := runSetup([]string{arg}, &stdout, &stderr); err != nil {
+				t.Fatalf("runSetup(%q) error = %v, want nil", arg, err)
+			}
+			if !strings.Contains(stderr.String(), "-clients") {
+				t.Fatalf("runSetup(%q) stderr = %q, want usage", arg, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("runSetup(%q) stdout = %q, want nothing configured", arg, stdout.String())
+			}
+		})
+	}
+}
+
 func TestUpsertJSONMCPServerPreservesExistingEntries(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".cursor", "mcp.json")
