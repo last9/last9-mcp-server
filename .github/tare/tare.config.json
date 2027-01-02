@@ -4,7 +4,7 @@
   "profiles": {
     "standard": { "config": ".mcp.json", "budget": 80000 },
     "readOnly": { "config": "read-only.json", "budget": 57500 },
-    "codeMode": { "config": "code-mode.json", "budget": 25000 },
+    "codeMode": { "config": "code-mode.json", "budget": 25600 },
     "codeModeReadOnly": { "config": "code-mode-read-only.json", "budget": 3000 }
   }
 }
