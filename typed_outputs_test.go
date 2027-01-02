@@ -215,7 +215,7 @@ func assertRegisteredOutputContract[In, Out any](t *testing.T, fixture registere
 		t.Fatalf("%s structured content is nil", fixture.name)
 	}
 	got := stableLegacyText(t, fixture.name, firstResultText(t, result))
-	want := stableLegacyText(t, fixture.name, firstResultText(t, direct))
+	want := stableLegacyText(t, fixture.name, attachTimestampISO(firstResultText(t, direct)))
 	if got != want {
 		t.Fatalf("%s legacy text changed:\ngot  %q\nwant %q", fixture.name, got, want)
 	}
@@ -265,6 +265,42 @@ func typedOutputConfig(url string) models.Config {
 		PrometheusUsername: "user", PrometheusPassword: "pass", Region: "us-east-1",
 		OrgSlug: "acme", ClusterID: "cluster-1",
 		TokenManager: &auth.TokenManager{AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+}
+
+// Code Mode scripts read StructuredContent rather than the enriched text, so
+// the sidecars must reach the value execute_code hands the script as well.
+func TestCodeModeTimestampSidecar(t *testing.T) {
+	server := typedPromServer(t, true)
+	defer server.Close()
+	handler := withStructuredSeries[apm.PromqlInstantQueryArgs, apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(server.Client(), typedOutputConfig(server.URL)))
+	timed := withTimestampISO(handler)
+	direct, _, err := timed(context.Background(), &mcp.CallToolRequest{}, apm.PromqlInstantQueryArgs{Query: "up"})
+	if err != nil || !strings.Contains(firstResultText(t, direct), `"timestamp_iso":"2023-11-14T22:13:20Z"`) {
+		t.Fatalf("direct sidecar missing: %v", err)
+	}
+
+	tools, _ := servedSurface(t)
+	tool := *toolByName(t, tools, "prometheus_instant_query")
+	entry, err := buildCodeModeEntry(&tool, timed, func(string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	execute := codemode.NewExecuteCodeHandler(codemode.NewExecutor(codemode.NewRegistry([]codemode.ToolEntry{entry}), codemode.Limits{}))
+	result, _, err := execute(context.Background(), nil, codemode.ExecuteCodeArgs{
+		Code: `const r = last9.prometheus_instant_query({query: "up"}); const s = r.series[0]; return {iso: s.timestamp_iso, raw: s.value[0], service: s.metric.service_name};`,
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("execute: %v %v", result, err)
+	}
+	var evidence codemode.ExecuteCodeEvidence
+	if err := json.Unmarshal([]byte(firstResultText(t, result)), &evidence); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"iso":"2023-11-14T22:13:20Z"`, `"raw":1700000000`, `"service":"checkout"`} {
+		if !strings.Contains(evidence.Output, want) {
+			t.Fatalf("script value lacks %s: %s", want, evidence.Output)
+		}
 	}
 }
 
