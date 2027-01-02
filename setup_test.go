@@ -95,6 +95,28 @@ func TestParseSetupOptionsRejectsUnservableFlags(t *testing.T) {
 	}
 }
 
+// `all` overrides the other names in a spec, which is easy to miss in `logs,all`.
+func TestParseSetupOptionsNotesWhenAllWidensToolsets(t *testing.T) {
+	cases := []struct {
+		spec     string
+		wantNote bool
+	}{
+		{"logs,all", true},
+		{"ALL, traces", true},
+		{"all", false},
+		{"logs,traces", false},
+	}
+	for _, tc := range cases {
+		var stderr bytes.Buffer
+		if _, err := parseSetupOptions([]string{"--toolsets", tc.spec}, &stderr); err != nil {
+			t.Fatalf("parseSetupOptions(%q): %v", tc.spec, err)
+		}
+		if got := strings.Contains(stderr.String(), "full tool catalog"); got != tc.wantNote {
+			t.Fatalf("--toolsets %q: stderr = %q, want note = %v", tc.spec, stderr.String(), tc.wantNote)
+		}
+	}
+}
+
 func TestRunSetupHelpSucceeds(t *testing.T) {
 	for _, arg := range []string{"--help", "-h"} {
 		t.Run(arg, func(t *testing.T) {
