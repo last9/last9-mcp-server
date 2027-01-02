@@ -11,6 +11,7 @@ import (
 	"last9-mcp/internal/otelids"
 	"last9-mcp/internal/utils"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -81,6 +82,21 @@ func withTraceScope(filters ProfileFilters, traceID, spanID *string) (ProfileFil
 		filters.SpanID = normalized
 	}
 	return filters, nil
+}
+
+// TraceScopedInputSchema serves In's *string trace_id and span_id as plain
+// strings: inferred ["null","string"] costs tokens and admits null, which
+// would decode as an omitted ID.
+func TraceScopedInputSchema[In any]() *jsonschema.Schema {
+	schema, err := jsonschema.For[In](nil)
+	if err != nil {
+		panic(fmt.Sprintf("profiles input schema: %v", err))
+	}
+	for _, name := range []string{"trace_id", "span_id"} {
+		prop := schema.Properties[name]
+		prop.Type, prop.Types = "string", nil
+	}
+	return schema
 }
 
 // Profiles page tabs for profileTab.
