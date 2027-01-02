@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/alerts"
 	"last9-mcp/internal/models"
@@ -78,7 +79,9 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 		if err != nil {
 			return nil, nil, err
 		}
-		return alertMutationResult(cfg, raw, ""), nil, nil
+		return alertRuleTargetMutationResult(cfg, raw, deeplink.AlertRuleReference{
+			RuleID: args.RuleID, GroupID: args.AlertGroupID,
+		}), nil, nil
 	}
 }
 
@@ -93,7 +96,9 @@ func handleUnackAlert(ctx context.Context, api *last9api.Client, cfg models.Conf
 	if err != nil {
 		return acknowledgeErrorResult(err, "unack")
 	}
-	return alertMutationResult(cfg, nil, `{"released":true}`), nil, nil
+	return alertRuleTargetMutationResult(cfg, []byte(`{"released":true}`), deeplink.AlertRuleReference{
+		RuleID: args.RuleID, GroupID: args.AlertGroupID,
+	}), nil, nil
 }
 
 func acknowledgeErrorResult(err error, action string) (*mcp.CallToolResult, any, error) {
