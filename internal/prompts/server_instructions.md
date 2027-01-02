@@ -19,6 +19,7 @@
 {{- $deviations := tools "get_apm_service_deviations" "get_trace_attribute_deviations" -}}
 {{- $scoped := tools "get_service_logs" "get_related_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" -}}
 {{- $databases := tools "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" -}}
+{{- $infra := tools "get_kubernetes_workloads" "get_hosts" -}}
 {{- $profiles := tools "get_profile_summary" "get_top_functions" "get_flamegraph" "get_profile_diff" -}}
 {{- $rum := tools "list_rum_applications" "get_rum_summary" "get_rum_vitals_breakdown" "get_rum_errors" "search_rum_sessions" "get_rum_session" "get_rum_network" "get_rum_setup" -}}
 {{- $raw := tools "get_logs" "get_traces" -}}
@@ -89,7 +90,7 @@ If the user names the exact datasource, pass it without listing datasources.
 - Resource links: {{.}}.
 {{- end}}
 {{- end}}
-{{- if or $serviceProfile $health $alerts $alertEvidence $coverage $changes $deviations $scoped $databases $profiles $rum}}
+{{- if or $serviceProfile $health $alerts $alertEvidence $coverage $changes $deviations $scoped $databases $infra $profiles $rum}}
 
 ## Prefer dedicated tools
 They return computed answers with the right scoping; reach for them before writing a query.
@@ -116,6 +117,9 @@ They return computed answers with the right scoping; reach for them before writi
 {{- end}}
 {{- with $databases}}
 - Databases: {{.}}.
+{{- end}}
+{{- with $infra}}
+- Kubernetes and hosts: {{.}}.
 {{- end}}
 {{- with $profiles}}
 - Profiles: {{.}}.

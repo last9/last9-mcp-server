@@ -144,6 +144,8 @@ var promptDescriptionFiles = map[string]string{
 	"get_emerging_log_patterns.md":         prompts.GetEmergingLogPatternsDescription,
 	"get_exceptions.md":                    prompts.GetExceptionsInstructions,
 	"get_flamegraph.md":                    prompts.GetFlamegraphDescription,
+	"get_hosts.md":                         prompts.GetHostsDescription,
+	"get_kubernetes_workloads.md":          prompts.GetKubernetesWorkloadsDescription,
 	"get_log_attributes.md":                prompts.GetLogAttributesDescription,
 	"get_log_services.md":                  prompts.GetLogServicesDescription,
 	"get_log_attributes_for_pipeline.md":   prompts.GetLogAttributesForPipelineDescription,

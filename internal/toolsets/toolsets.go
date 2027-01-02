@@ -58,6 +58,8 @@ var named = map[string][]string{
 		"get_database_slow_queries",
 		"get_database_queries",
 		"get_database_server_metrics",
+		"get_kubernetes_workloads",
+		"get_hosts",
 	},
 	"alerts": {
 		"get_alerts",

@@ -24,6 +24,7 @@ import (
 	"last9-mcp/internal/docs"
 	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/grafana"
+	"last9-mcp/internal/infra"
 	"last9-mcp/internal/knowledge"
 	"last9-mcp/internal/loops"
 	"last9-mcp/internal/models"
@@ -1178,6 +1179,18 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Get Databases"),
 		Description: prompts.GetDatabasesDescription,
 	}, apm.NewGetDatabasesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_kubernetes_workloads",
+		Annotations: readOnlyTool("Get Kubernetes Workloads"),
+		Description: prompts.GetKubernetesWorkloadsDescription,
+	}, infra.NewGetKubernetesWorkloadsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_hosts",
+		Annotations: readOnlyTool("Get Hosts"),
+		Description: prompts.GetHostsDescription,
+	}, infra.NewGetHostsHandler(client, cfg)))
 
 	// Register database slow queries tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{

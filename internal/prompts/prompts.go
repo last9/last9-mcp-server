@@ -45,6 +45,12 @@ var EventsReference = agentskills.MustBody("on-call-runbook/references/events.md
 //go:embed descriptions/get_service_summary.md
 var GetServiceSummaryDescription string
 
+//go:embed descriptions/get_kubernetes_workloads.md
+var GetKubernetesWorkloadsDescription string
+
+//go:embed descriptions/get_hosts.md
+var GetHostsDescription string
+
 //go:embed descriptions/get_apm_service_deviations.md
 var GetAPMServiceDeviationsDescription string
 
