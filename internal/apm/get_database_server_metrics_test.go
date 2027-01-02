@@ -409,33 +409,11 @@ func TestGetDatabaseServerMetricsHandler_VariantFromMetricCatalog(t *testing.T) 
 		{"otel mongodbreceiver", "mongodb", []string{"mongodb_connection_count", "mongodb_memory_usage_bytes", "mongodb_cursor_count"}, "otel_receiver"},
 		{"redis_exporter", "redis", []string{"redis_up", "redis_connected_clients"}, "exporter"},
 		{"redis enterprise with acl metrics", "redis", []string{"redis_acl_access_denied_auth", "bdb_conns", "bdb_used_memory"}, "redis_enterprise"},
+		{"otel sqlserverreceiver", "mssql", []string{"sqlserver_user_connection_count", "sqlserver_batch_request_rate_per_second"}, "exporter"},
 	}
-	matchFilter := regexp.MustCompile(`^\{__name__=~"(.*)"\}$`)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body struct {
-					Matches []string `json:"matches"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					t.Errorf("decode request: %v", err)
-				}
-				if !strings.Contains(r.URL.Path, "prom_label_values") {
-					json.NewEncoder(w).Encode([]map[string]any{{"metric": map[string]string{}, "value": []any{1700000000, "1"}}})
-					return
-				}
-				found := []string{}
-				for _, match := range body.Matches {
-					m := matchFilter.FindStringSubmatch(match)
-					if m == nil {
-						t.Errorf("unexpected probe matcher %q", match)
-						continue
-					}
-					name := regexp.MustCompile("^(?:" + m[1] + ")$")
-					found = append(found, slices.DeleteFunc(slices.Clone(tt.catalog), func(n string) bool { return !name.MatchString(n) })...)
-				}
-				json.NewEncoder(w).Encode(found)
-			}))
+			server := catalogPromServer(t, tt.catalog)
 			defer server.Close()
 
 			db := runDatabaseMetrics(t, server, tt.dbSystem)
@@ -443,6 +421,47 @@ func TestGetDatabaseServerMetricsHandler_VariantFromMetricCatalog(t *testing.T) 
 				t.Errorf("available = %v, variant = %q; want true, %s", db.Available, db.Variant, tt.want)
 			}
 		})
+	}
+}
+
+func catalogPromServer(t *testing.T, catalog []string) *httptest.Server {
+	matchFilter := regexp.MustCompile(`^\{__name__=~"(.*)"\}$`)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if !strings.Contains(r.URL.Path, "prom_label_values") {
+			json.NewEncoder(w).Encode([]map[string]any{{"metric": map[string]string{}, "value": []any{1700000000, "1"}}})
+			return
+		}
+		found := []string{}
+		for _, match := range body.Matches {
+			m := matchFilter.FindStringSubmatch(match)
+			if m == nil {
+				t.Errorf("unexpected probe matcher %q", match)
+				continue
+			}
+			name := regexp.MustCompile("^(?:" + m[1] + ")$")
+			found = append(found, slices.DeleteFunc(slices.Clone(catalog), func(n string) bool { return !name.MatchString(n) })...)
+		}
+		json.NewEncoder(w).Encode(found)
+	}))
+}
+
+// No SQL Server key reads the legacy exporter's mssql_* names, so they must not make SQL Server available.
+func TestGetDatabaseServerMetricsHandler_SQLServerIgnoresLegacyExporterNames(t *testing.T) {
+	server := catalogPromServer(t, []string{"mssql_up", "mssql_user_connections", "mssql_batch_requests_total"})
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "mssql")
+	if db.Available {
+		t.Error("available = true for mssql_* series only; want false")
+	}
+	if want := []string{"sqlserver_"}; !slices.Equal(db.ProbedPrefixes, want) {
+		t.Errorf("probed_prefixes = %v, want %v", db.ProbedPrefixes, want)
 	}
 }
 
@@ -644,6 +663,7 @@ type databaseMetricsTestResult struct {
 	Available      bool           `json:"available"`
 	Variant        string         `json:"variant"`
 	Metrics        map[string]any `json:"metrics"`
+	MissingMetrics []string       `json:"missing_metrics"`
 	ProbedPrefixes []string       `json:"probed_prefixes"`
 	ProbeError     string         `json:"probe_error"`
 	Hint           string         `json:"-"`
@@ -828,6 +848,131 @@ func TestGetDatabaseServerMetricsHandler_OracleValuesPerInstance(t *testing.T) {
 	want := map[string]float64{"ORCL1": 3, "ORCL2": 5}
 	if !maps.Equal(got, want) {
 		t.Errorf("active_sessions = %v, want %v (non-finite samples dropped)", got, want)
+	}
+}
+
+func TestMSSQLKeyMetricsUseSQLServerReceiverNames(t *testing.T) {
+	want := map[string]struct{ aggregation, metric string }{
+		"user_connections":           {"sum", "sqlserver_user_connection_count"},
+		"batch_requests_per_sec":     {"sum", "sqlserver_batch_request_rate_per_second"},
+		"buffer_cache_hit_ratio_pct": {"avg", "sqlserver_page_buffer_cache_hit_ratio_percent"},
+		"page_life_expectancy_sec":   {"min", "sqlserver_page_life_expectancy_seconds"},
+		"deadlocks_per_sec":          {"sum", "sqlserver_deadlock_rate_per_s"},
+		"lock_waits_per_sec":         {"sum", "sqlserver_lock_wait_rate_per_second"},
+	}
+	metricName := regexp.MustCompile(`\b(?:mssql|sqlserver)_[a-z_]+`)
+	rateFunction := regexp.MustCompile(`\b(?:i?rate|increase)\(`)
+
+	keyMetrics := dbExporterConfigs["mssql"].KeyMetrics
+	if len(keyMetrics) != len(want) {
+		t.Errorf("got %d mssql key metrics, want %d", len(keyMetrics), len(want))
+	}
+	for _, km := range keyMetrics {
+		t.Run(km.Name, func(t *testing.T) {
+			w, ok := want[km.Name]
+			if !ok {
+				t.Fatalf("unexpected key %q (query %s)", km.Name, km.Query)
+			}
+			if got := metricName.FindAllString(km.Query, -1); !slices.Equal(got, []string{w.metric}) {
+				t.Errorf("query %s references %v, want [%s]", km.Query, got, w.metric)
+			}
+			if rateFunction.MatchString(km.Query) {
+				t.Errorf("query %s wraps a series the receiver already reports per second", km.Query)
+			}
+			if !strings.HasPrefix(km.Query, w.aggregation+" by (host_name) (") || km.ByLabel != "host_name" {
+				t.Errorf("query %s (by label %q) does not take %s per host_name", km.Query, km.ByLabel, w.aggregation)
+			}
+		})
+	}
+}
+
+// The fake evaluates "<op> by (host_name) (<metric>)" over raw receiver series. sql-a runs two
+// instances and each host reports page life expectancy per buffer node, so a key with the wrong
+// name, aggregation, grouping or a rate() wrapper reads the wrong value.
+func TestGetDatabaseServerMetricsHandler_SQLServerValuesPerHost(t *testing.T) {
+	type sample struct {
+		host  string
+		value float64
+	}
+	stored := map[string][]sample{
+		"sqlserver_user_connection_count":               {{"sql-a", 12}, {"sql-a", 3}, {"sql-b", 7}},
+		"sqlserver_batch_request_rate_per_second":       {{"sql-a", 40}, {"sql-a", 0.5}, {"sql-b", 10}},
+		"sqlserver_page_buffer_cache_hit_ratio_percent": {{"sql-a", 99}, {"sql-a", 97}, {"sql-b", 100}},
+		"sqlserver_page_life_expectancy_seconds":        {{"sql-a", 900}, {"sql-a", 300}, {"sql-b", 1200}, {"sql-b", 1500}},
+		"sqlserver_deadlock_rate_per_s":                 {{"sql-a", 0.5}, {"sql-b", 0}},
+		"sqlserver_lock_wait_rate_per_second":           {{"sql-a", 2}, {"sql-b", 0.25}},
+	}
+	want := map[string]map[string]float64{
+		"user_connections":           {"sql-a": 15, "sql-b": 7},
+		"batch_requests_per_sec":     {"sql-a": 40.5, "sql-b": 10},
+		"buffer_cache_hit_ratio_pct": {"sql-a": 98, "sql-b": 100},
+		"page_life_expectancy_sec":   {"sql-a": 300, "sql-b": 1200},
+		"deadlocks_per_sec":          {"sql-a": 0.5, "sql-b": 0},
+		"lock_waits_per_sec":         {"sql-a": 2, "sql-b": 0.25},
+	}
+	aggregate := func(op string, values []float64) float64 {
+		if op == "min" {
+			return slices.Min(values)
+		}
+		var sum float64
+		for _, v := range values {
+			sum += v
+		}
+		if op == "avg" {
+			return sum / float64(len(values))
+		}
+		return sum
+	}
+	byHost := regexp.MustCompile(`^(sum|avg|min) by \(host_name\) \((sqlserver_[a-z_]+)\)$`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			json.NewEncoder(w).Encode([]string{"sqlserver_user_connection_count"})
+			return
+		}
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode instant query body: %v", err)
+		}
+		m := byHost.FindStringSubmatch(body.Query)
+		if m == nil {
+			t.Errorf("query %s is not <sum|avg|min> by (host_name) over one sqlserver_* series", body.Query)
+			json.NewEncoder(w).Encode([]any{})
+			return
+		}
+		values := map[string][]float64{}
+		for _, s := range stored[m[2]] {
+			values[s.host] = append(values[s.host], s.value)
+		}
+		out := []map[string]any{}
+		for host, v := range values {
+			out = append(out, map[string]any{
+				"metric": map[string]string{"host_name": host},
+				"value":  []any{1700000000, strconv.FormatFloat(aggregate(m[1], v), 'f', -1, 64)},
+			})
+		}
+		json.NewEncoder(w).Encode(out)
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "mssql")
+	if !db.Available {
+		t.Fatal("expected SQL Server to be available")
+	}
+	for key, wantByHost := range want {
+		got := map[string]float64{}
+		if raw, ok := db.Metrics[key].(map[string]any); ok {
+			for host, v := range raw {
+				got[host], _ = v.(float64)
+			}
+		}
+		if !maps.Equal(got, wantByHost) {
+			t.Errorf("%s = %v, want %v", key, db.Metrics[key], wantByHost)
+		}
+	}
+	if len(db.MissingMetrics) != 0 {
+		t.Errorf("missing_metrics = %v, want none", db.MissingMetrics)
 	}
 }
 
