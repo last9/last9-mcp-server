@@ -1575,8 +1575,14 @@ func TestNotificationChannelDescriptionsMatchAttachedColumns(t *testing.T) {
 		"detach_notification_channel": prompts.DetachNotificationChannelDescription,
 		"get_notification_channels":   prompts.GetNotificationChannelsDescription,
 	} {
-		if !strings.Contains(desc, "service_fqid") {
-			t.Errorf("%s description must define attachment eligibility by non-empty service_fqid", name)
+		// The TSV renders an empty service_fqid as "-", so "non-empty" would match global rows.
+		if !strings.Contains(desc, "service_fqid` other than `-`") {
+			t.Errorf("%s description must define attachment rows as service_fqid other than `-`", name)
+		}
+		for _, ambiguous := range []string{"non-empty", "empty `service_fqid`", "empty/no"} {
+			if strings.Contains(desc, ambiguous) {
+				t.Errorf("%s description says %q, but the TSV shows an empty service_fqid as `-`", name, ambiguous)
+			}
 		}
 		if strings.Contains(desc, "ALWAYS fails while the channel has any `scope=attached` row") {
 			t.Errorf("%s description must not claim global scope=attached rows require detaching", name)
