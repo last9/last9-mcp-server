@@ -19,6 +19,7 @@ import (
 	"last9-mcp/internal/loops"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/telemetry/logs"
+	"last9-mcp/internal/telemetry/traces"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
@@ -294,6 +295,15 @@ func checkGetTracesArguments(raw json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) == nil && fields["response_mode"] != nil {
 		return nil, errors.New("response_mode is not supported by get_traces. Do not infer which result was intended: to retrieve matching span rows, omit response_mode and preserve the existing tracejson_query stages and time bounds; to obtain a count or percentile, append an aggregate stage and preserve the existing filters and time bounds.")
+	}
+	// The schema's per-stage oneOf reports a malformed stage without naming it, so
+	// run the handler's pipeline checks first on a decoded copy and surface their
+	// stage-specific fix. Well-formed args go on to the schema unchanged.
+	var stages []map[string]interface{}
+	if json.Unmarshal(fields["tracejson_query"], &stages) == nil {
+		if err := traces.SanitizeTraceJSONQuery(stages); err != nil {
+			return nil, err
+		}
 	}
 	return raw, nil
 }
