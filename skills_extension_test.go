@@ -126,6 +126,26 @@ func TestStandaloneSkillsServedUnderEveryReadOnlyToolset(t *testing.T) {
 	}
 }
 
+func TestInvestigateServesDomainSkills(t *testing.T) {
+	filter, err := toolsets.NewFilter("investigate", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := loadSkillCatalogForTest(t, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(map[string]bool, len(catalog))
+	for _, skill := range catalog {
+		served[skill.Frontmatter.Name] = true
+	}
+	for _, name := range []string{"last9-logs", "last9-traces"} {
+		if !served[name] {
+			t.Errorf("skill %s not served for --toolsets investigate", name)
+		}
+	}
+}
+
 func TestServedSkillsOnlyReferenceAvailableTools(t *testing.T) {
 	registered := registeredToolNamesFromSource(t)
 	variants := append(toolsets.ValidNames(), "all-read-only")

@@ -250,6 +250,23 @@ func TestParseInvestigate(t *testing.T) {
 	}
 }
 
+// Skills tagged with a domain are served when Includes reports it, so leaving the
+// opt-in probe tools out of investigate must not unselect its domains.
+func TestInvestigateIncludesItsDomains(t *testing.T) {
+	set, err := Parse("investigate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, domain := range []string{"logs", "traces", "metrics", "profiles"} {
+		if !set.Includes(domain) {
+			t.Errorf("investigate must include %q", domain)
+		}
+	}
+	if set.Includes("alerts") {
+		t.Error("investigate must not include alerts")
+	}
+}
+
 func TestParseAlertCoverageMembership(t *testing.T) {
 	for _, tc := range []struct {
 		spec string
