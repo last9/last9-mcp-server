@@ -25,10 +25,9 @@ func IsStringBackedField(field string) bool {
 	return strings.HasPrefix(field, "attributes['") || strings.HasPrefix(field, "resources['")
 }
 
-// CheckNumericGate makes one ordered pass over sanitized stages. A string-backed
-// field used by a gated function must first pass a mandatory canonical numeric
-// $regex in a filter/where stage; a later parse or transform that can produce
-// the field resets it, so the regex must follow the last of those.
+// CheckNumericGate requires a string-backed field used by a gated function to
+// pass a mandatory canonical numeric $regex in a filter/where stage placed after
+// the last parse or transform that can produce the field.
 func CheckNumericGate(stages []map[string]interface{}, pathPrefix string) *PipelineArgError {
 	safe := map[string]struct{}{}
 	for i, stage := range stages {
