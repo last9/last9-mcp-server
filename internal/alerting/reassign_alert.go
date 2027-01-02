@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/alerts"
 	"last9-mcp/internal/last9api/users"
@@ -17,11 +18,11 @@ import (
 )
 
 type ReassignAlertArgs struct {
-	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) Alert group id; copy from the alert in get_alerts"`
-	RuleID       string `json:"rule_id" jsonschema:"(Required) Alert rule id; copy from the alert in get_alerts"`
-	RuleType     string `json:"rule_type" jsonschema:"(Required) Alert rule type; copy from the alert in get_alerts"`
-	OwnerEmail   string `json:"owner_email,omitempty" jsonschema:"Email of the new owner (preferred); matched case-insensitively. Provide exactly one of owner_email or owner_user_id"`
-	OwnerUserID  string `json:"owner_user_id,omitempty" jsonschema:"User id of the new owner. Provide exactly one of owner_email or owner_user_id"`
+	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) Group ID from get_alerts"`
+	RuleID       string `json:"rule_id" jsonschema:"(Required) Rule ID from get_alerts"`
+	RuleType     string `json:"rule_type" jsonschema:"(Required) Rule type from get_alerts"`
+	OwnerEmail   string `json:"owner_email,omitempty" jsonschema:"Preferred email, case-insensitive. Excludes owner_user_id."`
+	OwnerUserID  string `json:"owner_user_id,omitempty" jsonschema:"New owner ID, excludes owner_email"`
 }
 
 func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ReassignAlertArgs) (*mcp.CallToolResult, any, error) {
@@ -63,7 +64,9 @@ func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(contex
 		if err != nil {
 			return nil, nil, err
 		}
-		return alertMutationResult(cfg, raw, ""), nil, nil
+		return alertRuleTargetMutationResult(cfg, raw, deeplink.AlertRuleReference{
+			RuleID: args.RuleID, GroupID: args.AlertGroupID,
+		}), nil, nil
 	}
 }
 

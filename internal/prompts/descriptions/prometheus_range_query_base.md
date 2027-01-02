@@ -1,54 +1,24 @@
+Get metrics over time. Pass PromQL in `query` (required). Prefer `lookback_minutes` for relative windows. RFC3339 `start_time_iso` and `end_time_iso` override lookback. Retry invalid lookbacks with explicit bounds.
 
-	Perform a Prometheus range query to get metrics data.
-	This tool can be used to query Prometheus for metrics data over a specified time range.
-	Percentiles are not composable: never average precomputed percentile series. With suitable Prometheus histogram buckets, use histogram_quantile(..., rate(...)) or histogram_quantile(..., increase(...)). Otherwise use get_logs/get_traces to aggregate raw values. Use a precomputed percentile metric only when its recorded window exactly matches the requested window.
-	It is recommended to initially check the the available labels on the promql metric using the prometheus_labels tool
-	for filtering by a specific environment. Labels like "env", "environment" or "development_environment"
-	are common. To get possible values of a label, the prometheus_label_values tool can be used.
-	It returns a structured response with the following fields:
-	- metric: A map of metric labels and their values.
-	- value: A list of lists. Each item in the list has timestamp as the first element
-		and the value as the second.
-	Example:
-	[ {
-		"metric": {
-			"__name__": "http_request_duration_seconds",
-			"method": "GET",
-			"status": "200"
-		},
-		"value": [
-			[1700000000, "0.123"],
-			[1700000060, "0.456"],
-			...
-		]
-	}]
-	The response will contain the metrics data for the specified query.
-	Parameters:
-	- query: (Required) The Prometheus query to execute.
-	- lookback_minutes: (Optional) Number of minutes to look back from now. Defaults to 60.
-	- start_time_iso: (Optional) Start time of the time range in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z). Overrides lookback when provided.
-	- end_time_iso: (Optional) End time of the time range in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z). Defaults to current time.
-	- datasource: (Optional) Datasource name; omitted uses the default, a typo its closest match; looser or ambiguous names list candidates, no query. An additional block names it unless the name was exact.
+Use the coarsest useful step in integer seconds, at most the window and 11000 points. Omitted or 0 uses default resolution. See `last9://reference/metrics`.
 
-	**Time:** Prefer `lookback_minutes` for relative windows; `start_time_iso`+`end_time_iso` (RFC3339) override lookback. On lookback validation errors, retry with explicit ISO bounds instead of `lookback_minutes`.
+Percentiles are not composable: never average precomputed percentile series. With suitable Prometheus histogram buckets, use histogram_quantile(..., rate(...)) or histogram_quantile(..., increase(...)). Otherwise use get_logs/get_traces to aggregate raw values. Use a precomputed percentile metric only when its recorded window exactly matches the requested window.
 
-	Full metrics usage guide: resource `last9://reference/metrics`
+## When to use
+Trends without dedicated tools.
 
-	## When to use
-	A PromQL expression's trend over a window, for metrics no dedicated tool covers.
+## When not to use
+- Snapshot: `prometheus_instant_query`
+- Ranking: `get_service_summary`
+- Service RED: `get_service_performance_details`
+- Baseline: `get_apm_service_deviations`
 
-	## When not to use
-	- One value at one time: `prometheus_instant_query`
-	- Fleet service ranking: `get_service_summary`
-	- One service's RED charts: `get_service_performance_details`
-	- Change against a baseline: `get_apm_service_deviations`
+## Pairs well with
+- `prometheus_labels` and `prometheus_label_values`
+- `list_datasources`
 
-	## Pairs well with
-	- `prometheus_labels` and `prometheus_label_values` (discover names first)
-	- `list_datasources` (pick a datasource)
+## Output shape
+Series with metric labels and timestamp/string pairs.
 
-	## Output shape
-	Series `[{metric, value}]`; each value is `[timestamp, "string"]`.
-
-	## Known traps
-	Values are strings; parse before comparing. A guessed metric name returns an empty result, not an error.
+## Known traps
+Parse values numerically. Unknown metrics return empty results.

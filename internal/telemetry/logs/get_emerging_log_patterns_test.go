@@ -108,7 +108,7 @@ func TestGetEmergingLogPatterns_NoNoveltyReturnsEmptyPatterns(t *testing.T) {
 	lines := append(repeatLines("GET /health 200 in %d ms", 30), repeatLines("job %d finished", 10)...)
 	got, text := callEmerging(t, &logSearchStub{}, map[int64][]string{patternWindowStart: lines, precedingWindowStart: lines}, emergingArgs(LogPatternScopeArgs{}))
 
-	if !strings.Contains(text, `"patterns": []`) {
+	if !strings.Contains(text, `"patterns":[]`) {
 		t.Errorf("no novelty must serve patterns as [], got:\n%s", text)
 	}
 	if got.UnchangedPatterns != 2 || got.Other != nil || got.Note != "" {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/entities"
 	"last9-mcp/internal/models"
@@ -19,7 +20,7 @@ import (
 const draftCreatedNote = "Created as a disabled draft; it will not fire. Promote it with patch_alert is_disabled=false only after the user confirms."
 
 type CreateAlertArgs struct {
-	EntityID string `json:"entity_id" jsonschema:"(Required) Alert group/entity UUID; discover it before creating the rule"`
+	EntityID string `json:"entity_id" jsonschema:"(Required) Existing alert group UUID"`
 	AlertRuleMutation
 }
 
@@ -31,13 +32,29 @@ func NewCreateAlertHandler(client *http.Client, cfg models.Config) func(context.
 		if err := validateAlertRulePayload(args.AlertRule); err != nil {
 			return utils.ToolErrorResult(err.Error()), nil, nil
 		}
+		ctx, cancel := newAlertWriteContext(ctx)
+		defer cancel()
 		api := last9api.NewClient(client, cfg)
-		if refusal, err := refuseChartDerivedKPI(ctx, api, requestSession(req), args); refusal != nil || err != nil {
+		lookupCtx, cancelLookup := newAlertWriteLookupContext(ctx)
+		if refusal, err := refuseChartDerivedKPI(lookupCtx, api, requestSession(req), args); refusal != nil || err != nil {
+			cancelLookup()
+			if err != nil {
+				if result, lookupErr := alertWriteLookupResult("create_alert", lookupCtx, err); result != nil {
+					return result, nil, lookupErr
+				}
+			}
 			return refusal, nil, err
 		}
-		if refusal, err := refuseDuplicateRuleName(ctx, api, args.EntityID, args.AlertRule.RuleName); refusal != nil || err != nil {
+		if refusal, err := refuseDuplicateRuleName(lookupCtx, api, args.EntityID, args.AlertRule.RuleName); refusal != nil || err != nil {
+			cancelLookup()
+			if err != nil {
+				if result, lookupErr := alertWriteLookupResult("create_alert", lookupCtx, err); result != nil {
+					return result, nil, lookupErr
+				}
+			}
 			return refusal, nil, err
 		}
+		cancelLookup()
 		overridden := args.AlertRule.IsDisabled != nil && !*args.AlertRule.IsDisabled
 		disabled := true
 		args.AlertRule.IsDisabled = &disabled
@@ -47,14 +64,15 @@ func NewCreateAlertHandler(client *http.Client, cfg models.Config) func(context.
 		if err != nil {
 			return alertRuleWriteError(err)
 		}
-		if err := validateMutationIDResponse(body); err != nil {
-			return nil, nil, fmt.Errorf("invalid create alert response: %w", err)
+		response, err := parseMutationIDResponse(body)
+		if err != nil {
+			return nil, nil, utils.MarkUnusableWriteResponse(fmt.Errorf("invalid create alert response: %w", err))
 		}
 		text := strings.TrimSpace(string(body)) + "\n\n" + draftCreatedNote
 		if overridden {
 			text += " Requested is_disabled=false was ignored: create_alert always creates disabled."
 		}
-		return alertMutationResult(cfg, []byte(text), ""), nil, nil
+		return alertRuleMutationResult(cfg, text, deeplink.AlertRuleReference{RuleID: response.ID, GroupID: args.EntityID, GroupName: response.GroupName}), nil, nil
 	}
 }
 

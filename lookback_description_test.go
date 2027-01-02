@@ -13,11 +13,18 @@ import (
 var lookbackMaxExemptTools = map[string]string{
 	"get_alerts":                     "range 1-60",
 	"get_databases":                  "maximum window 7 days",
+	"get_rum_errors":                 "maximum 10080",
+	"get_rum_network":                "maximum 10080",
+	"get_rum_session":                "maximum 10080",
+	"get_rum_summary":                "maximum 10080",
+	"get_rum_vitals_breakdown":       "maximum 10080",
 	"get_trace_attribute_deviations": "maximum 15",
+	"list_rum_applications":          "maximum 10080",
 	"prometheus_instant_query":       "eval-sensitive",
 	"prometheus_label_values":        "eval-sensitive",
 	"prometheus_labels":              "eval-sensitive",
 	"prometheus_range_query":         "eval-sensitive",
+	"search_rum_sessions":            "maximum 10080",
 }
 
 func TestServedLookbackDescriptionsStateMaximum(t *testing.T) {

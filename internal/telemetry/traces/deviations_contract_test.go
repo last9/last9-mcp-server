@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	agentskills "last9-mcp/skills"
 )
 
 // A verbatim copy of the endpoint's published example response. Shared artifact: if
@@ -120,6 +122,27 @@ func TestDeviationDescriptionWarningStringsAreDocumented(t *testing.T) {
 	} {
 		if !strings.Contains(string(description), reason) {
 			t.Fatalf("description must document the %q exclusion reason", reason)
+		}
+	}
+}
+
+func TestDeviationDescriptionDistinguishesComparisonWindows(t *testing.T) {
+	description, err := os.ReadFile(filepath.Clean("../../prompts/descriptions/get_trace_attribute_deviations.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipes, err := agentskills.Files.ReadFile("on-call-runbook/references/tool_recipes.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"description": string(description), "recipes": string(recipes)} {
+		for _, want := range []string{
+			"`latency` and `errors` split spans within the same target window",
+			"Only `time` compares separate target and baseline windows",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s must state %q", name, want)
+			}
 		}
 	}
 }

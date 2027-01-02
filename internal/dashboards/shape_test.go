@@ -2,6 +2,7 @@ package dashboards
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -57,10 +58,102 @@ func TestCheckDashboardArguments_AcceptsValidAndLeavesOtherShapesToSchema(t *tes
 	}
 }
 
+func TestCheckDashboardArguments_AcceptsDashboardRoundTripDefaults(t *testing.T) {
+	args := json.RawMessage(`{"dashboard":{"name":"Round trip","panels":[{"id":"section-1","name":"Overview","layout":null,"queries":[],"full_width":true,"datasource_id":"","visualization":{"type":"section"}},{"name":"Notes","visualization":{"type":"markdown"}},{"name":"Logs","layout":{"x":0,"y":1,"w":12,"h":6},"visualization":{"type":"logs","logs_config":{"columns":["body"],"sort_order":""}},"queries":[{"name":"A","type":"range","query_type":"log_raw","telemetry":"logs","expr":"[]","legend":{"type":"","value":""}}]}]}}`)
+	if err := CheckDashboardArguments(args); err != nil {
+		t.Fatalf("round-trip dashboard: %v", err)
+	}
+	if err := CheckDashboardArguments(json.RawMessage(`{"dashboard":{"name":"Empty","panels":null}}`)); err != nil {
+		t.Fatalf("null panels: %v", err)
+	}
+}
+
+const returnedVariable = `{"current_values":[],"display_name":"env","internal":false,"matches":["up"],"multiple":false,"source":"env","target":"env","type":"label","values":null}`
+
+func prepareVariable(t *testing.T, variable string) (json.RawMessage, error) {
+	t.Helper()
+	prepared, err := PrepareDashboardArguments(json.RawMessage(`{"dashboard":{"name":"x","panels":[],"variables":[` + variable + `]}}`))
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Dashboard json.RawMessage `json:"dashboard"`
+	}
+	if err := json.Unmarshal(prepared, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Dashboard, nil
+}
+
+func TestPrepareDashboardArguments_AcceptsVariablesAsReturned(t *testing.T) {
+	dashboard, err := prepareVariable(t, returnedVariable)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	var got struct {
+		Variables []map[string]any `json:"variables"`
+	}
+	var want map[string]any
+	if err := json.Unmarshal(dashboard, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(returnedVariable), &want); err != nil {
+		t.Fatal(err)
+	}
+	delete(want, "internal")
+	delete(want, "values")
+	if len(got.Variables) != 1 || !reflect.DeepEqual(got.Variables[0], want) {
+		t.Errorf("variables = %v, want [%v]", got.Variables, want)
+	}
+	if err := validateDashboardRequest(dashboard); err != nil {
+		t.Errorf("validate: %v", err)
+	}
+}
+
+func TestPrepareDashboardArguments_StillRefusesVariablesItCannotKeep(t *testing.T) {
+	for name, tc := range map[string]struct{ variable, field, want string }{
+		"hidden": {
+			strings.Replace(returnedVariable, `"internal":false`, `"internal":true`, 1),
+			"internal", "variables[0].internal is unsupported",
+		},
+		"static without values": {
+			`{"type":"static","target":"env","values":null}`,
+			"values", `values is required for type "static"`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dashboard, err := prepareVariable(t, tc.variable)
+			want := tc.field
+			if err == nil {
+				err, want = validateDashboardRequest(dashboard), tc.want
+			}
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("want error containing %q, got %v", want, err)
+			}
+		})
+	}
+}
+
+func TestCheckDashboardArguments_StillRejectsMissingQueryLayoutAndInvalidEnums(t *testing.T) {
+	args := json.RawMessage(`{"dashboard":{"name":"Invalid","panels":[{"name":"Query","layout":null,"visualization":{"type":"stat"},"queries":[]},{"name":"Logs","layout":{"x":0,"y":0,"w":12,"h":6},"visualization":{"type":"logs","logs_config":{"columns":["body"],"sort_order":"up"}},"queries":[]}]}}`)
+	err := CheckDashboardArguments(args)
+	if err == nil {
+		t.Fatal("expected shape error")
+	}
+	for _, want := range []string{
+		"dashboard.panels[0].layout: missing; want object {x, y, w, h}",
+		`dashboard.panels[1].visualization.logs_config.sort_order: got "up", want one of asc, desc`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q:\n%v", want, err)
+		}
+	}
+}
+
 func TestCheckDashboardArguments_NamesWrongContainerTypes(t *testing.T) {
 	for args, want := range map[string]string{
 		`{"dashboard":{"name":"x","panels":{}}}`:     "dashboard.panels: got object, want array",
-		`{"dashboard":{"name":"x","panels":[null]}}`: "dashboard.panels[0]: got null, want object {name, layout, visualization}",
+		`{"dashboard":{"name":"x","panels":[null]}}`: "dashboard.panels[0]: got null, want object {name, visualization}",
 	} {
 		err := CheckDashboardArguments(json.RawMessage(args))
 		if err == nil || !strings.Contains(err.Error(), want) {
