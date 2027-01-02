@@ -551,7 +551,7 @@ CI checks [four token budgets](.github/tare/tare.config.json) and verifies the d
 
 | Tool catalog | Writes enabled | Read-only |
 | --- | ---: | ---: |
-| Standard | 79,800 | 57,200 |
+| Standard | 80,600 | 58,500 |
 | Code Mode | 25,000 | 3,000 |
 
 Each pull request gets an Actions summary comparing the proposed merge with its base. It shows the cost of each catalog, the remaining budget and the largest changes by tool or schema field. For same-repository PRs, CI updates one comment when costs change or a budget fails. Fork and Dependabot PRs get the summary only.
