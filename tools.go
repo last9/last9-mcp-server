@@ -256,8 +256,9 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 	gate.server = server
 	gate.pending = append(gate.pending, func() error {
 		readOnly := gate.readOnly[tool.Name]
+		timedHandler := withTimestampISO(handler)
 		if gate.codeMode && readOnly {
-			wrapped := withCallDeadline(gate.callTimeoutFor(tool.Name), true, handler)
+			wrapped := withCallDeadline(gate.callTimeoutFor(tool.Name), true, timedHandler)
 			entry, err := buildCodeModeEntry(tool, wrapped, gate.served.Allows)
 			if err != nil {
 				return err
@@ -268,7 +269,7 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 			}
 			return registerToolWith(gate.registrar(server), tool, wrapped)
 		}
-		wrapped := withCallDeadline(gate.callTimeoutFor(tool.Name), readOnly, handler)
+		wrapped := withCallDeadline(gate.callTimeoutFor(tool.Name), readOnly, timedHandler)
 		_, prompted := any(new(In)).(promptedWrite)
 		deletes := tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_")
 		if prompted || (!gate.disableElicitation && deletes) {

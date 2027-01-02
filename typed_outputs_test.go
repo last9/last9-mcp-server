@@ -215,7 +215,7 @@ func assertRegisteredOutputContract[In, Out any](t *testing.T, fixture registere
 		t.Fatalf("%s structured content is nil", fixture.name)
 	}
 	got := stableLegacyText(t, fixture.name, firstResultText(t, result))
-	want := stableLegacyText(t, fixture.name, firstResultText(t, direct))
+	want := stableLegacyText(t, fixture.name, attachTimestampISO(firstResultText(t, direct)))
 	if got != want {
 		t.Fatalf("%s legacy text changed:\ngot  %q\nwant %q", fixture.name, got, want)
 	}
