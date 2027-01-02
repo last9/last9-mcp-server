@@ -155,13 +155,16 @@ func NewGetHostsHandler(client *http.Client, cfg models.Config) func(context.Con
 }
 
 func mergeHostSummaries(unameRes, cpuRes, memRes []prom.InstantSeries, hostFilter string, dl *deeplink.Builder, fromMs, toMs int64) []HostSummary {
-	byInstance := map[string]*HostSummary{}
+	// Clusters can reuse instance addresses, so the cluster is part of a host's identity.
+	type key struct{ cluster, instance string }
+	byHost := map[key]*HostSummary{}
 	ensure := func(m map[string]string) *HostSummary {
 		inst := m["instance"]
 		if inst == "" {
 			inst = m["nodename"]
 		}
-		if h, ok := byInstance[inst]; ok {
+		k := key{cluster: m["cluster"], instance: inst}
+		if h, ok := byHost[k]; ok {
 			return h
 		}
 		name := m["nodename"]
@@ -175,7 +178,7 @@ func mergeHostSummaries(unameRes, cpuRes, memRes []prom.InstantSeries, hostFilte
 			OS:       m["sysname"],
 			URL:      dl.BuildHostLink(name, fromMs, toMs),
 		}
-		byInstance[inst] = h
+		byHost[k] = h
 		return h
 	}
 
@@ -212,8 +215,8 @@ func mergeHostSummaries(unameRes, cpuRes, memRes []prom.InstantSeries, hostFilte
 	}
 
 	needle := strings.ToLower(strings.TrimSpace(hostFilter))
-	out := make([]HostSummary, 0, len(byInstance))
-	for _, h := range byInstance {
+	out := make([]HostSummary, 0, len(byHost))
+	for _, h := range byHost {
 		if needle != "" && !strings.Contains(strings.ToLower(h.Host), needle) && !strings.Contains(strings.ToLower(h.Instance), needle) {
 			continue
 		}
@@ -230,7 +233,13 @@ func mergeHostSummaries(unameRes, cpuRes, memRes []prom.InstantSeries, hostFilte
 		if cpuI != cpuJ {
 			return cpuI > cpuJ
 		}
-		return out[i].Host < out[j].Host
+		if out[i].Host != out[j].Host {
+			return out[i].Host < out[j].Host
+		}
+		if out[i].Cluster != out[j].Cluster {
+			return out[i].Cluster < out[j].Cluster
+		}
+		return out[i].Instance < out[j].Instance
 	})
 	return out
 }
