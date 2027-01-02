@@ -37,12 +37,14 @@ type GetKubernetesWorkloadsArgs struct {
 }
 
 type KubernetesWorkload struct {
-	Cluster   string  `json:"cluster,omitempty"`
-	Namespace string  `json:"namespace"`
-	Pod       string  `json:"pod"`
-	Phase     string  `json:"phase"`
-	Restarts  float64 `json:"restarts"`
-	URL       string  `json:"url"`
+	Cluster   string `json:"cluster,omitempty"`
+	Namespace string `json:"namespace"`
+	Pod       string `json:"pod"`
+	Phase     string `json:"phase"`
+	// Restarts is nil when no valid sample exists (too few samples for
+	// increase, or the restart query failed), so it never reads as a measured 0.
+	Restarts *float64 `json:"restarts,omitempty"`
+	URL      string   `json:"url"`
 }
 
 func NewGetKubernetesWorkloadsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetKubernetesWorkloadsArgs) (*mcp.CallToolResult, any, error) {
@@ -186,7 +188,10 @@ func mergeK8sWorkloads(phaseSeries, rstSeries []prom.InstantSeries, workloadFilt
 		}
 		w := ensure(s.Metric)
 		if v, ok := parseInstantValue(s.Value); ok {
-			w.Restarts += v
+			if w.Restarts == nil {
+				w.Restarts = new(float64)
+			}
+			*w.Restarts += v
 		}
 	}
 
@@ -204,8 +209,8 @@ func mergeK8sWorkloads(phaseSeries, rstSeries []prom.InstantSeries, workloadFilt
 		if unhealthyI != unhealthyJ {
 			return unhealthyI
 		}
-		if out[i].Restarts != out[j].Restarts {
-			return out[i].Restarts > out[j].Restarts
+		if ri, rj := restartsSortKey(out[i].Restarts), restartsSortKey(out[j].Restarts); ri != rj {
+			return ri > rj
 		}
 		if out[i].Namespace != out[j].Namespace {
 			return out[i].Namespace < out[j].Namespace
@@ -213,6 +218,14 @@ func mergeK8sWorkloads(phaseSeries, rstSeries []prom.InstantSeries, workloadFilt
 		return out[i].Pod < out[j].Pod
 	})
 	return out
+}
+
+// restartsSortKey ranks unknown restart counts below a measured zero.
+func restartsSortKey(restarts *float64) float64 {
+	if restarts == nil {
+		return -1
+	}
+	return *restarts
 }
 
 func clampInfraLimit(limit int) int {

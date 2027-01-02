@@ -9,4 +9,4 @@ Inspect Kubernetes pod phases and restart counts across clusters and namespaces.
 - `limit`: max pods returned (default 25, max 100); unhealthy and restarting pods sort first.
 
 ## Returns
-- Pod list with `cluster`, `namespace`, `pod`, `phase`, `restarts`, and deep-link `url`.
+- Pod list with `cluster`, `namespace`, `pod`, `phase`, `restarts` (omitted when unknown), and deep-link `url`.
