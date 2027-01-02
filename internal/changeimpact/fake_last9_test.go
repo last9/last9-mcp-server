@@ -27,10 +27,9 @@ type windowData struct {
 	p95      map[string]float64
 }
 
-// fakeLast9 serves the calls analyze_change_impact makes. Prom instant queries
-// are told apart by metric name and by their evaluation timestamp: at or before
-// the change is the baseline window, later is the after window. Range queries
-// serve band, oldest first, one point per step from the range start.
+// fakeLast9 serves analyze_change_impact's calls. Instant queries evaluated at
+// or before the change answer for the baseline window, later ones for the after
+// window; range queries serve band oldest first, one point per step.
 type fakeLast9 struct {
 	change          time.Time
 	baseline, after windowData

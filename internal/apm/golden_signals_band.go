@@ -29,10 +29,9 @@ type GoldenSignalsWindow struct {
 	Signals map[string]GoldenSignals
 }
 
-// QueryGoldenSignalsWindows returns the golden signals of consecutive equal
-// windows, oldest first. Each signal is one range query stepped by the window
-// length, so every point is that window's aggregate; the count does not
-// multiply the queries. Windows the backend returns no point for are absent.
+// QueryGoldenSignalsWindows returns consecutive equal windows oldest first,
+// one range query per signal stepped by the window length, so the count does
+// not multiply queries. Windows with no point from the backend are absent.
 func QueryGoldenSignalsWindows(ctx context.Context, client *http.Client, cfg models.Config, q GoldenSignalsWindowsQuery) ([]GoldenSignalsWindow, error) {
 	matcher := goldenSignalsMatcher(q.Services, q.Env)
 	step := int64(q.WindowMinutes) * 60
