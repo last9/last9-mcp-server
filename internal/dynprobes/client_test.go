@@ -405,3 +405,21 @@ func TestDynamicProbeReadsRejectRedirects(t *testing.T) {
 		}
 	}
 }
+
+// Probe tools take no time range or service filter, so a timeout or rate limit must not
+// relay the shared advice to narrow them: an agent cannot act on it.
+func TestDynamicProbeBusyErrorsOmitQueryNarrowingAdvice(t *testing.T) {
+	for _, code := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusGatewayTimeout} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(code)
+			}))
+			defer srv.Close()
+			for tool, text := range probeToolErrors(t, srv.Client(), models.Config{DynamicProbesURL: srv.URL}) {
+				if !strings.Contains(text, fmt.Sprintf("HTTP %d", code)) || strings.Contains(text, "time range") || strings.Contains(text, "filter") {
+					t.Errorf("%s: %q; want the status without time-range or filter advice", tool, text)
+				}
+			}
+		})
+	}
+}
