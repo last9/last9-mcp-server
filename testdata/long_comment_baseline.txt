@@ -36,9 +36,7 @@ internal/apm/apm_test.go	14	// A single-chunk (<=35 day) window never gets chunk
 internal/apm/apm_test.go	6	// TestServiceOperationsSummary_IncludesInboundServerEndpoints is the
 internal/apm/apm_test.go	6	// TestServiceOperationsSummary_AllCategoriesAppended guards all four
 internal/apm/apm_test.go	4	// TestServiceOperationsSummary_EmptyBackendsYieldsNoOperations confirms
-internal/apm/databases.go	6	// Apply MinDurationMs client-side, matching the trace-side $gte filter.
 internal/apm/databases_test.go	11	// TestDatabaseLatencyQueries_NoUnitMultiplier is a regression test for a unit
-internal/apm/databases_test.go	9	// TestGetDatabaseSlowQueriesHandler_MinDurationMs_FiltersLogs is a regression
 internal/apm/deviations.go	5	// operationCardinalityWarningThreshold is the distinct span-name count above
 internal/apm/deviations_cap_regression_test.go	14	// TestDeviationCapRegressionBeatsCrossCategoryImprovement confirms the fix for
 internal/apm/deviations_cap_repro_test.go	4	// TestLimitDeviationResultFillsRemainingCapacityWithStableServices confirms
