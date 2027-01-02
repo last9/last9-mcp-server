@@ -783,6 +783,336 @@ func TestLogIndexCacheHungUpstreamTimesOutWaiters(t *testing.T) {
 	}
 }
 
+func TestLogIndexCacheRefreshesNonSuccessRehydrationStatus(t *testing.T) {
+	resetIndexCacheForTest(t)
+	const rehydUUID = "44444444-5555-6666-7777-888888888888"
+
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		status := "pending"
+		if n >= 2 {
+			status = "success"
+		}
+		_, _ = w.Write([]byte(`{"properties":[{"id":"` + rehydUUID + `","block_name":"oct_rehyd","status":"` + status + `"}]}`))
+	}))
+	defer server.Close()
+
+	cfg := testLogIndexConfig(server.URL)
+
+	_, err := Resolve(context.Background(), server.Client(), cfg, "rehydration_index:"+rehydUUID)
+	if err == nil || !strings.Contains(err.Error(), "status: pending") {
+		t.Fatalf("first Resolve() error = %v, want status: pending", err)
+	}
+
+	got, err := Resolve(context.Background(), server.Client(), cfg, "rehydration_index:"+rehydUUID)
+	if err != nil {
+		t.Fatalf("second Resolve() error = %v", err)
+	}
+	if got.QueryParam != "rehydration_index:oct_rehyd" {
+		t.Fatalf("second Resolve() QueryParam = %q, want rehydration_index:oct_rehyd", got.QueryParam)
+	}
+	if gotCalls := calls.Load(); gotCalls != 2 {
+		t.Fatalf("upstream calls after transition = %d, want 2", gotCalls)
+	}
+
+	got2, err := Resolve(context.Background(), server.Client(), cfg, "rehydration_index:"+rehydUUID)
+	if err != nil || got2.QueryParam != "rehydration_index:oct_rehyd" {
+		t.Fatalf("third Resolve() = %+v, %v", got2, err)
+	}
+	if gotCalls := calls.Load(); gotCalls != 2 {
+		t.Fatalf("upstream calls after success cache hit = %d, want 2", gotCalls)
+	}
+}
+
+// Each lookup site must refetch when the cached list lacks the requested
+// index, so an index created within the TTL resolves on its first request.
+func TestLogIndexCacheRefreshesWhenCachedListMissesIndex(t *testing.T) {
+	const (
+		cachedPhysUUID  = "aaaaaaaa-1111-2222-3333-444444444444"
+		newPhysUUID     = "bbbbbbbb-1111-2222-3333-444444444444"
+		cachedRehydUUID = "cccccccc-1111-2222-3333-444444444444"
+		newRehydUUID    = "dddddddd-1111-2222-3333-444444444444"
+	)
+	physCached := `{"id":"` + cachedPhysUUID + `","name":"payments"}`
+	physNew := `{"id":"` + newPhysUUID + `","name":"orders"}`
+	rehydCached := `{"id":"` + cachedRehydUUID + `","block_name":"sep_rehyd","status":"success"}`
+	rehydNew := `{"id":"` + newRehydUUID + `","block_name":"oct_rehyd","status":"success"}`
+
+	tests := []struct {
+		name    string
+		path    string
+		first   string
+		second  string
+		warm    func(context.Context, *http.Client, models.Config) error
+		lookup  func(context.Context, *http.Client, models.Config) (string, error)
+		wantGot string
+	}{
+		{
+			name:   "resolvePhysical",
+			path:   "/logs_settings/physical_indexes",
+			first:  physCached,
+			second: physCached + "," + physNew,
+			warm: func(ctx context.Context, c *http.Client, cfg models.Config) error {
+				_, err := Resolve(ctx, c, cfg, "physical_index:"+cachedPhysUUID)
+				return err
+			},
+			lookup: func(ctx context.Context, c *http.Client, cfg models.Config) (string, error) {
+				got, err := Resolve(ctx, c, cfg, "physical_index:"+newPhysUUID)
+				return got.QueryParam, err
+			},
+			wantGot: "physical_index:orders",
+		},
+		{
+			name:   "physicalIndexID",
+			path:   "/logs_settings/physical_indexes",
+			first:  physCached,
+			second: physCached + "," + physNew,
+			warm: func(ctx context.Context, c *http.Client, cfg models.Config) error {
+				_, err := ResolveDashboardParam(ctx, c, cfg, "physical_index:payments")
+				return err
+			},
+			lookup: func(ctx context.Context, c *http.Client, cfg models.Config) (string, error) {
+				return ResolveDashboardParam(ctx, c, cfg, "physical_index:orders")
+			},
+			wantGot: "physical:" + newPhysUUID,
+		},
+		{
+			name:   "resolveRehydration",
+			path:   "/logs_settings/rehydration",
+			first:  rehydCached,
+			second: rehydCached + "," + rehydNew,
+			warm: func(ctx context.Context, c *http.Client, cfg models.Config) error {
+				_, err := Resolve(ctx, c, cfg, "rehydration_index:"+cachedRehydUUID)
+				return err
+			},
+			lookup: func(ctx context.Context, c *http.Client, cfg models.Config) (string, error) {
+				got, err := Resolve(ctx, c, cfg, "rehydration_index:"+newRehydUUID)
+				return got.QueryParam, err
+			},
+			wantGot: "rehydration_index:oct_rehyd",
+		},
+		{
+			name:   "rehydrationIndexID",
+			path:   "/logs_settings/rehydration",
+			first:  rehydCached,
+			second: rehydCached + "," + rehydNew,
+			warm: func(ctx context.Context, c *http.Client, cfg models.Config) error {
+				_, err := ResolveDashboardParam(ctx, c, cfg, "rehydration_index:sep_rehyd")
+				return err
+			},
+			lookup: func(ctx context.Context, c *http.Client, cfg models.Config) (string, error) {
+				return ResolveDashboardParam(ctx, c, cfg, "rehydration_index:oct_rehyd")
+			},
+			wantGot: "rehydration:" + newRehydUUID,
+		},
+		{
+			name:   "VerifyNamed physical",
+			path:   "/logs_settings/physical_indexes",
+			first:  physCached,
+			second: physCached + "," + physNew,
+			warm: func(ctx context.Context, c *http.Client, cfg models.Config) error {
+				return VerifyNamed(ctx, c, cfg, "physical_index:payments")
+			},
+			lookup: func(ctx context.Context, c *http.Client, cfg models.Config) (string, error) {
+				return "", VerifyNamed(ctx, c, cfg, "physical_index:orders")
+			},
+		},
+		{
+			name:   "VerifyNamed rehydration",
+			path:   "/logs_settings/rehydration",
+			first:  rehydCached,
+			second: rehydCached + "," + rehydNew,
+			warm: func(ctx context.Context, c *http.Client, cfg models.Config) error {
+				return VerifyNamed(ctx, c, cfg, "rehydration_index:sep_rehyd")
+			},
+			lookup: func(ctx context.Context, c *http.Client, cfg models.Config) (string, error) {
+				return "", VerifyNamed(ctx, c, cfg, "rehydration_index:oct_rehyd")
+			},
+		},
+		{
+			name:   "VerifyNamed rehydration pending in cache",
+			path:   "/logs_settings/rehydration",
+			first:  rehydCached + "," + strings.Replace(rehydNew, "success", "pending", 1),
+			second: rehydCached + "," + rehydNew,
+			warm: func(ctx context.Context, c *http.Client, cfg models.Config) error {
+				return VerifyNamed(ctx, c, cfg, "rehydration_index:sep_rehyd")
+			},
+			lookup: func(ctx context.Context, c *http.Client, cfg models.Config) (string, error) {
+				return "", VerifyNamed(ctx, c, cfg, "rehydration_index:oct_rehyd")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetIndexCacheForTest(t)
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tt.path {
+					t.Errorf("unexpected path %q", r.URL.Path)
+					http.Error(w, "not found", http.StatusNotFound)
+					return
+				}
+				items := tt.first
+				if calls.Add(1) >= 2 {
+					items = tt.second
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"properties":[` + items + `]}`))
+			}))
+			defer server.Close()
+
+			ctx := context.Background()
+			cfg := testLogIndexConfig(server.URL)
+			if err := tt.warm(ctx, server.Client(), cfg); err != nil {
+				t.Fatalf("warm lookup error = %v", err)
+			}
+
+			got, err := tt.lookup(ctx, server.Client(), cfg)
+			if err != nil {
+				t.Fatalf("lookup of index missing from cache error = %v", err)
+			}
+			if got != tt.wantGot {
+				t.Fatalf("lookup = %q, want %q", got, tt.wantGot)
+			}
+			if gotCalls := calls.Load(); gotCalls != 2 {
+				t.Fatalf("upstream calls = %d, want 2 (warm fetch + refresh on miss)", gotCalls)
+			}
+		})
+	}
+}
+
+// Concurrent refreshes from two tenants must each reach upstream with their own
+// token, and one tenant's refresh must not overwrite the other's cached list.
+func TestLogIndexCacheRefreshIsTenantScoped(t *testing.T) {
+	resetIndexCacheForTest(t)
+
+	var mu sync.Mutex
+	calls := make(map[string]int)
+	refreshing := make(chan string, 2)
+	release := make(chan struct{})
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			token := strings.TrimPrefix(r.Header.Get("X-Last9-API-Token"), "Bearer ")
+			mu.Lock()
+			calls[token]++
+			n := calls[token]
+			mu.Unlock()
+			items := `{"id":"payments-` + token + `","name":"payments"}`
+			if n >= 2 {
+				refreshing <- token
+				<-release
+				items += `,{"id":"orders-` + token + `","name":"orders"}`
+			}
+			return jsonResponse(r, http.StatusOK, `{"properties":[`+items+`]}`), nil
+		}),
+	}
+	cfg := testLogIndexConfig("https://refresh-iso.invalid")
+	ctxA := auth.WithRequestToken(context.Background(), "user-a")
+	ctxB := auth.WithRequestToken(context.Background(), "user-b")
+
+	for _, ctx := range []context.Context{ctxA, ctxB} {
+		if _, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:payments"); err != nil {
+			t.Fatalf("warm lookup error = %v", err)
+		}
+	}
+
+	type result struct {
+		got string
+		err error
+	}
+	lookup := func(ctx context.Context) <-chan result {
+		ch := make(chan result, 1)
+		go func() {
+			got, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:orders")
+			ch <- result{got, err}
+		}()
+		return ch
+	}
+	awaitRefresh := func(want string) {
+		t.Helper()
+		select {
+		case got := <-refreshing:
+			if got != want {
+				close(release)
+				t.Fatalf("refresh reached upstream with token %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatalf("refresh for %s never reached upstream: it joined another tenant's flight", want)
+		}
+	}
+
+	resA := lookup(ctxA)
+	awaitRefresh("user-a")
+	resB := lookup(ctxB)
+	awaitRefresh("user-b")
+	close(release)
+
+	for _, tc := range []struct {
+		res  <-chan result
+		want string
+	}{{resA, "physical:orders-user-a"}, {resB, "physical:orders-user-b"}} {
+		r := <-tc.res
+		if r.err != nil || r.got != tc.want {
+			t.Fatalf("refreshed lookup = (%q, %v), want (%q, nil)", r.got, r.err, tc.want)
+		}
+	}
+
+	got, err := ResolveDashboardParam(ctxA, client, cfg, "physical_index:orders")
+	if err != nil || got != "physical:orders-user-a" {
+		t.Fatalf("tenant A cache hit = (%q, %v), want (physical:orders-user-a, nil)", got, err)
+	}
+	if calls["user-a"] != 2 {
+		t.Fatalf("tenant A upstream calls = %d, want 2 (warm + refresh)", calls["user-a"])
+	}
+}
+
+// A failed refresh surfaces the upstream error and leaves the cached list in
+// place, so indexes already in it keep resolving without another GET.
+func TestLogIndexCacheRefreshErrorKeepsCachedList(t *testing.T) {
+	resetIndexCacheForTest(t)
+
+	var calls atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if calls.Add(1) == 2 {
+				return jsonResponse(r, http.StatusInternalServerError, `{"error":"boom"}`), nil
+			}
+			return jsonResponse(r, http.StatusOK, `{"properties":[{"id":"idx-payments","name":"payments"}]}`), nil
+		}),
+	}
+	cfg := testLogIndexConfig("https://refresh-err.invalid")
+	ctx := context.Background()
+
+	if _, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:payments"); err != nil {
+		t.Fatalf("warm lookup error = %v", err)
+	}
+
+	_, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:orders")
+	if err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("lookup during failed refresh error = %v, want the upstream HTTP 500", err)
+	}
+
+	got, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:payments")
+	if err != nil || got != "physical:idx-payments" {
+		t.Fatalf("cached lookup after failed refresh = (%q, %v), want (physical:idx-payments, nil)", got, err)
+	}
+	if gotCalls := calls.Load(); gotCalls != 2 {
+		t.Fatalf("upstream calls after cached lookup = %d, want 2 (warm + failed refresh)", gotCalls)
+	}
+
+	_, err = ResolveDashboardParam(ctx, client, cfg, "physical_index:orders")
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("lookup after failed refresh error = %v, want not found", err)
+	}
+	if gotCalls := calls.Load(); gotCalls != 3 {
+		t.Fatalf("upstream calls = %d, want 3 (the refresh error was not cached)", gotCalls)
+	}
+}
+
 func TestLogIndexCacheBoundedEviction(t *testing.T) {
 	resetIndexCacheForTest(t)
 
