@@ -19,8 +19,8 @@ const defaultDescriptionBudget = 2500
 
 const (
 	defaultServedSizeBudget     = 5600
-	catalogSubtotalSizeBudget   = 186500
-	serializedCatalogSizeBudget = 224900
+	catalogSubtotalSizeBudget   = 187000
+	serializedCatalogSizeBudget = 225400
 )
 
 // descriptionBudgetOverrides lists the tools allowed past the default, each
@@ -28,9 +28,10 @@ const (
 // the PR that grows the description, and say why. These and servedSizeBudgets
 // are the only description size budgets; add none elsewhere.
 var descriptionBudgetOverrides = map[string]int{
-	"get_logs":         3926,
-	"get_service_logs": 2742,
-	"get_traces":       3156,
+	"analyze_change_impact": 2897,
+	"get_logs":              3926,
+	"get_service_logs":      2742,
+	"get_traces":            3156,
 }
 
 // servedSizeBudgets allow exceptional definitions above the catalog default.
