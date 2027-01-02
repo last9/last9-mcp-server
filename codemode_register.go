@@ -126,6 +126,7 @@ func buildCodeModeEntry[In, Out any](
 		}
 		if res != nil && !res.IsError && tool.OutputSchema != nil {
 			codemode.PreserveStructuredContent(res, out)
+			res.StructuredContent = structuredTimestampISO(res.StructuredContent)
 		}
 		return res, nil
 	}

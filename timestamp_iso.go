@@ -69,6 +69,25 @@ func withTimestampISO[In, Out any](handler mcp.ToolHandlerFor[In, Out]) mcp.Tool
 	}
 }
 
+// structuredTimestampISO returns structured with the sidecars its text form
+// gets, under the same budget. Code Mode scripts read StructuredContent, so
+// they need it; direct MCP results keep theirs unchanged to match outputSchema.
+func structuredTimestampISO(structured any) any {
+	raw, err := json.Marshal(structured)
+	if err != nil {
+		return structured
+	}
+	enriched := attachTimestampISO(string(raw))
+	if enriched == string(raw) || len(enriched)+sdkResultOverheadBytes > maxTimestampISOResultBytes {
+		return structured
+	}
+	var value any
+	if err := json.Unmarshal([]byte(enriched), &value); err != nil {
+		return structured
+	}
+	return value
+}
+
 func fitsTimestampISOBudget(result *mcp.CallToolResult) bool {
 	encoded, err := json.Marshal(result)
 	return err == nil && len(encoded)+sdkResultOverheadBytes <= maxTimestampISOResultBytes
