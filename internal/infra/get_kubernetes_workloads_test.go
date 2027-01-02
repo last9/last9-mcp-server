@@ -146,3 +146,52 @@ func TestGetKubernetesWorkloadsHandler_DistinguishesMissingRestartsFromZero(t *t
 		})
 	}
 }
+
+// Pods sharing a namespace and name in two clusters stay separate rows, and
+// ties break on cluster so the order doesn't follow map iteration.
+func TestGetKubernetesWorkloadsHandler_KeepsClustersSeparateInStableOrder(t *testing.T) {
+	series := func(cluster, phase, value string) map[string]any {
+		metric := map[string]string{"cluster": cluster, "namespace": "prod", "pod": "api-1"}
+		if phase != "" {
+			metric["phase"] = phase
+		}
+		return map[string]any{"metric": metric, "value": []any{float64(1700000000), value}}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body.Query, "kube_pod_status_phase") {
+			_ = json.NewEncoder(w).Encode([]any{series("b", "Running", "1"), series("a", "Running", "1")})
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]any{series("b", "", "2"), series("a", "", "2")})
+	}))
+	defer srv.Close()
+
+	handler := NewGetKubernetesWorkloadsHandler(srv.Client(), testInfraConfig(srv.URL))
+	for i := range 20 {
+		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetKubernetesWorkloadsArgs{})
+		if err != nil {
+			t.Fatalf("handler error: %v", err)
+		}
+		var out struct {
+			Count     int                  `json:"count"`
+			Workloads []KubernetesWorkload `json:"workloads"`
+		}
+		if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if out.Count != 2 || len(out.Workloads) != 2 {
+			t.Fatalf("expected 2 workloads, got %+v", out.Workloads)
+		}
+		for j, cluster := range []string{"a", "b"} {
+			w := out.Workloads[j]
+			if w.Cluster != cluster || w.Restarts == nil || *w.Restarts != 2 {
+				t.Fatalf("call %d: workloads[%d] = %+v, want cluster %s with 2 restarts", i, j, w, cluster)
+			}
+		}
+	}
+}
