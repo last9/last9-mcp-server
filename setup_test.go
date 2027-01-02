@@ -403,3 +403,19 @@ func TestRunCommandOrDryRunPrintsShellSafeCommand(t *testing.T) {
 		})
 	}
 }
+
+// A dry run only prints the plan; follow-up advice belongs to a real run.
+func TestExecuteSetupFollowUpHintsOnlyAfterRealRun(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		var stdout bytes.Buffer
+		env := setupEnv{homeDir: t.TempDir(), stdout: &stdout}
+		if err := executeSetup(setupOptions{clientsRaw: "cursor", dryRun: dryRun}, env); err != nil {
+			t.Fatalf("dryRun=%v: executeSetup: %v", dryRun, err)
+		}
+		for _, hint := range []string{"Optional: install Last9 Agent Skills", "Next: complete OAuth sign-in"} {
+			if got := strings.Contains(stdout.String(), hint); got == dryRun {
+				t.Fatalf("dryRun=%v: output contains %q = %v:\n%s", dryRun, hint, got, stdout.String())
+			}
+		}
+	}
+}
