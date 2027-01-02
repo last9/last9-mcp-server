@@ -70,6 +70,10 @@ func defaultSetupEnv(stdout, stderr io.Writer) (setupEnv, error) {
 
 func runSetup(args []string, stdout, stderr io.Writer) error {
 	opts, err := parseSetupOptions(args, stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		// The flag set has already printed usage; asking for help is not a failure.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
