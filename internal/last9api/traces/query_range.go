@@ -21,6 +21,8 @@ type QueryRangeInput struct {
 	// Unix seconds.
 	Start, End int64
 	Limit      int
+	// Empty defaults to "Timestamp".
+	Order string
 	// Zero leaves the response unbounded.
 	MaxResponseBytes int64
 }
@@ -190,7 +192,11 @@ func QueryRange(ctx context.Context, c *last9api.Client, in QueryRangeInput) ([]
 	q.Set("start", strconv.FormatInt(in.Start, 10))
 	q.Set("end", strconv.FormatInt(in.End, 10))
 	q.Set("limit", strconv.Itoa(in.Limit))
-	q.Set("order", "Timestamp")
+	order := in.Order
+	if order == "" {
+		order = "Timestamp"
+	}
+	q.Set("order", order)
 	opts := []last9api.Option{last9api.WithQuery(q), last9api.WithRegionQuery(), last9api.WithRequiredBody()}
 	if in.MaxResponseBytes > 0 {
 		opts = append(opts, last9api.WithMaxResponseBytes(in.MaxResponseBytes))
