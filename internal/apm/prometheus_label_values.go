@@ -58,11 +58,11 @@ func NewPromqlLabelValuesHandler(client *http.Client, cfg models.Config) func(co
 				})
 			},
 		}
-		result, _, err := lookup.run(window, choice.note)
-		if err != nil || choice.cfg.PrometheusReadURL == "" || !emptyLabelResult(result, lookup.field) {
-			return result, nil, err
+		outcome, err := lookup.run(window, choice.note)
+		if err != nil || choice.cfg.PrometheusReadURL == "" || !outcome.verifiedEmpty {
+			return outcome.result, nil, err
 		}
-		resolved, resolveErr := resolveEmptyLabelLookup(ctx, client, choice.cfg, labelNameScope{query: query, label: label, window: window})
+		resolved, resolveErr := resolveEmptyLabelLookup(ctx, client, choice.cfg, labelNameScope{query: query, label: label, window: outcome.window})
 		if resolveErr != nil {
 			return nil, nil, resolveErr
 		}
@@ -73,8 +73,8 @@ func NewPromqlLabelValuesHandler(client *http.Client, cfg models.Config) func(co
 			query = resolved.query
 			label = resolved.label
 			lookup.matchQuery = query
-			result, _, err = lookup.run(window, choice.note)
+			outcome, err = lookup.run(window, choice.note)
 		}
-		return resolved.annotate(result), nil, err
+		return resolved.annotate(outcome.result), nil, err
 	}
 }

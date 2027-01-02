@@ -28,9 +28,6 @@ type labelNameChoice struct {
 func resolveEmptyLabelLookup(ctx context.Context, client *http.Client, cfg models.Config, in labelNameScope) (labelNameChoice, error) {
 	choice := labelNameChoice{query: in.query, label: in.label}
 	window := in.window
-	if window.isDefault && isMetricScopedSelector(in.query) {
-		window.start = window.end - sparseLookbackMinutes*60
-	}
 	metric, err := resolveEmptyMetric(ctx, client, cfg, metricNameScope{query: in.query, start: window.start, end: window.end})
 	if err != nil {
 		return choice, err
@@ -61,15 +58,9 @@ func resolveEmptyLabelLookup(ctx context.Context, client *http.Client, cfg model
 	return choice, nil
 }
 
-func emptyLabelResult(result *mcp.CallToolResult, field string) bool {
-	if result == nil || result.IsError || len(result.Content) == 0 {
-		return false
-	}
-	text, ok := result.Content[0].(*mcp.TextContent)
-	if !ok {
-		return false
-	}
-	raw := []byte(text.Text)
+// emptyLabelBody reports whether a label API body is exactly an empty list,
+// bare or as the only key of its envelope; null or extra keys prove nothing.
+func emptyLabelBody(raw []byte, field string) bool {
 	if field == "" {
 		return emptyPromResult(raw)
 	}

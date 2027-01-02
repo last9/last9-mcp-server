@@ -60,39 +60,51 @@ func resolveLabelWindow(startTimeISO, endTimeISO string, lookbackMinutes float64
 	return labelWindow{start: start, end: end, isDefault: isDefault}, nil
 }
 
+// labelOutcome is a finished label lookup: the shown result, the window its payload
+// covers, and whether that payload proves emptiness there. Failed, null or partial
+// responses never do, so name resolution cannot hide a failure behind another metric.
+type labelOutcome struct {
+	result        *mcp.CallToolResult
+	window        labelWindow
+	verifiedEmpty bool
+}
+
 // run queries the caller's window. A metric-scoped lookup that comes back empty over
 // the default window is retried once over sparseLookbackMinutes, with a note saying so;
 // any other window is never widened.
-func (l labelLookup) run(w labelWindow, dsNote string) (*mcp.CallToolResult, any, error) {
+func (l labelLookup) run(w labelWindow, dsNote string) (labelOutcome, error) {
 	body, err := l.fetch(w.start, w.end)
 	var upstreamErr *utils.UpstreamHTTPError
 	if errors.As(err, &upstreamErr) {
-		return utils.ToolErrorResult(err.Error()), nil, nil
+		return labelOutcome{result: utils.ToolErrorResult(err.Error()), window: w}, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return labelOutcome{}, err
 	}
 
 	if !w.isDefault || !isMetricScopedSelector(l.matchQuery) || !l.isEmpty(body) {
-		return textResult(body, dsNote), nil, nil
+		return labelOutcome{result: textResult(body, dsNote), window: w, verifiedEmpty: emptyLabelBody(body, l.field)}, nil
 	}
 
-	wide, err := l.fetch(w.end-sparseLookbackMinutes*60, w.end)
+	wideWindow := labelWindow{start: w.end - sparseLookbackMinutes*60, end: w.end}
+	wide, err := l.fetch(wideWindow.start, wideWindow.end)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return nil, nil, err
+		return labelOutcome{}, err
 	}
 	if err != nil {
-		return textResult(body, l.emptyNote("retrying over the last 4 days failed: "+err.Error()), dsNote), nil, nil
+		return labelOutcome{result: textResult(body, l.emptyNote("retrying over the last 4 days failed: "+err.Error()), dsNote), window: wideWindow}, nil
 	}
 	if l.isEmpty(wide) {
-		return textResult(body, fmt.Sprintf("No %s in the last %d minutes or the last 4 days.", l.noun, utils.DefaultLookbackMinutes), dsNote), nil, nil
+		note := fmt.Sprintf("No %s in the last %d minutes or the last 4 days.", l.noun, utils.DefaultLookbackMinutes)
+		verified := emptyLabelBody(body, l.field) && emptyLabelBody(wide, l.field)
+		return labelOutcome{result: textResult(body, note, dsNote), window: wideWindow, verifiedEmpty: verified}, nil
 	}
 	n := resultLen(wide, l.field)
 	found := fmt.Sprintf("found %d", n)
 	if n < 0 {
 		found = "found a non-empty result"
 	}
-	return textResult(wide, l.emptyNote(found+" over the last 4 days (metric reports sparsely). Showing the wider window."), dsNote), nil, nil
+	return labelOutcome{result: textResult(wide, l.emptyNote(found+" over the last 4 days (metric reports sparsely). Showing the wider window."), dsNote), window: wideWindow}, nil
 }
 
 func (l labelLookup) isEmpty(body []byte) bool {
