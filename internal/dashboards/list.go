@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -105,10 +106,24 @@ func filterDashboards(all []dashboardSummaryWire, name string) []dashboardSummar
 	return matched
 }
 
+// effectiveListDashboardsBound clamps the page byte bound to LAST9_MCP_MAX_RESPONSE_BYTES when set.
+func effectiveListDashboardsBound() int {
+	raw := strings.TrimSpace(os.Getenv("LAST9_MCP_MAX_RESPONSE_BYTES"))
+	if raw == "" {
+		return listDashboardsResponseBound
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 || parsed >= listDashboardsResponseBound {
+		return listDashboardsResponseBound
+	}
+	return parsed
+}
+
 // encodePaginatedDashboards always takes at least one dashboard so paging advances.
 func encodePaginatedDashboards(matched []dashboardSummaryWire, offset, limit int, name string, dlBuilder *deeplink.Builder) []byte {
+	bound := effectiveListDashboardsBound()
 	var pageBuf bytes.Buffer
-	pageBuf.Grow(min(listDashboardsResponseBound, max(0, min(len(matched)-offset, limit))*256+64))
+	pageBuf.Grow(min(bound, max(0, min(len(matched)-offset, limit))*256+64))
 	pageBuf.WriteString(`{"dashboards":[`)
 	var itemBuf bytes.Buffer
 	enc := json.NewEncoder(&itemBuf)
@@ -133,7 +148,7 @@ func encodePaginatedDashboards(matched []dashboardSummaryWire, offset, limit int
 		_ = enc.Encode(item)
 		encoded := bytes.TrimSuffix(itemBuf.Bytes(), []byte("\n"))
 		size += len(encoded) + 1
-		if size >= listDashboardsResponseBound && count > 0 {
+		if size >= bound && count > 0 {
 			break
 		}
 		if count > 0 {

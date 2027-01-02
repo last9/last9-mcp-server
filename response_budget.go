@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -77,25 +78,48 @@ func textBytes(content []mcp.Content) int {
 	return total
 }
 
+// enforceContentBudget reserves space for trailing context blocks (e.g. retry notes) before capping the primary block.
 func enforceContentBudget(content []mcp.Content, maxBytes int, toolName string) []mcp.Content {
-	updated := make([]mcp.Content, 0, len(content))
+	var textIndices []int
+	for i, item := range content {
+		if _, ok := item.(*mcp.TextContent); ok {
+			textIndices = append(textIndices, i)
+		}
+	}
+	updated := append([]mcp.Content(nil), content...)
+	if len(textIndices) == 0 {
+		return updated
+	}
+	trailingBytes := 0
+	for _, idx := range textIndices[1:] {
+		trailingBytes += len(content[idx].(*mcp.TextContent).Text)
+	}
+	reserved := min(trailingBytes, maxBytes/2)
+	firstBudget := max(1, maxBytes-reserved)
 	remaining := maxBytes
-	for _, item := range content {
-		tc, ok := item.(*mcp.TextContent)
-		if !ok {
-			updated = append(updated, item)
+	for pos, idx := range textIndices {
+		tc := content[idx].(*mcp.TextContent)
+		budget := remaining
+		if pos == 0 && len(textIndices) > 1 {
+			budget = firstBudget
+		}
+		if budget <= 0 {
+			updated[idx] = nil
 			continue
 		}
-		if remaining <= 0 {
-			continue
-		}
-		bounded := enforceTextBudget(tc.Text, textBudget{toolName: toolName, originalBytes: len(tc.Text), maxBytes: remaining})
+		bounded := enforceTextBudget(tc.Text, textBudget{toolName: toolName, originalBytes: len(tc.Text), maxBytes: budget})
 		copyTC := *tc
 		copyTC.Text = bounded
-		updated = append(updated, &copyTC)
+		updated[idx] = &copyTC
 		remaining -= len(bounded)
 	}
-	return updated
+	compacted := make([]mcp.Content, 0, len(updated))
+	for _, item := range updated {
+		if item != nil {
+			compacted = append(compacted, item)
+		}
+	}
+	return compacted
 }
 
 func enforceTextBudget(text string, b textBudget) string {
@@ -152,13 +176,106 @@ func truncateJSONObject(raw []byte, b textBudget) (string, bool) {
 		bounded, ok := longestFittingPrefix(items, b, func(kept []json.RawMessage, meta TruncationMetadata) map[string]any {
 			payload := objectPayload(obj, meta)
 			payload[key] = kept
+			if dropped := len(items) - len(kept); dropped > 0 {
+				adjustCursorForDroppedRawItems(payload, dropped)
+			}
 			return payload
 		})
 		if ok {
 			return bounded, true
 		}
 	}
-	return truncateObjectStrings(obj, b)
+	if bounded, ok := truncateObjectStrings(obj, b); ok {
+		return bounded, true
+	}
+	if bounded, ok := truncateNestedJSON(raw, b); ok {
+		return bounded, true
+	}
+	return minimalJSONTruncationEnvelope(b)
+}
+
+// adjustCursorForDroppedRawItems shifts a base64 RawURLEncoding "<offset>:<key>" next_cursor backward when items are trimmed.
+func adjustCursorForDroppedRawItems(payload map[string]any, dropped int) {
+	rawCursor, ok := payload["next_cursor"].(json.RawMessage)
+	if !ok || dropped <= 0 {
+		return
+	}
+	var cursor string
+	if err := json.Unmarshal(rawCursor, &cursor); err != nil || cursor == "" {
+		return
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return
+	}
+	offsetText, key, hasSep := strings.Cut(string(decoded), ":")
+	offset, err := strconv.Atoi(offsetText)
+	if !hasSep || err != nil {
+		return
+	}
+	newOffset := offset - dropped
+	if newOffset <= 0 {
+		delete(payload, "next_cursor")
+		return
+	}
+	payload["next_cursor"] = base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(newOffset) + ":" + key))
+}
+
+func truncateNestedJSON(raw []byte, b textBudget) (string, bool) {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return "", false
+	}
+	limits := []struct {
+		maxStr   int
+		maxSlice int
+	}{
+		{16384, 50},
+		{4096, 20},
+		{1024, 10},
+		{256, 5},
+		{64, 2},
+	}
+	for _, lim := range limits {
+		pruned := pruneJSONValue(obj, lim.maxStr, lim.maxSlice).(map[string]any)
+		pruned[truncationKey] = b.metadata(nil, nil)
+		if candidate, ok := finalizeBudgetJSON(pruned, b.maxBytes); ok {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+func pruneJSONValue(v any, maxStr, maxSlice int) any {
+	switch val := v.(type) {
+	case string:
+		if len(val) <= maxStr {
+			return val
+		}
+		return trimUTF8Bytes(val, maxStr)
+	case []any:
+		limit := min(len(val), maxSlice)
+		out := make([]any, limit)
+		for i := range limit {
+			out[i] = pruneJSONValue(val[i], maxStr, maxSlice)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			if k == truncationKey {
+				continue
+			}
+			out[k] = pruneJSONValue(item, maxStr, maxSlice)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func minimalJSONTruncationEnvelope(b textBudget) (string, bool) {
+	return finalizeBudgetJSON(map[string]any{truncationKey: b.metadata(nil, nil)}, b.maxBytes)
 }
 
 func longestFittingPrefix(items []json.RawMessage, b textBudget, build func([]json.RawMessage, TruncationMetadata) map[string]any) (string, bool) {
