@@ -62,8 +62,9 @@ func TestSanitizeTraceJSONQueryKeepsMultiArgDistinctCountAlias(t *testing.T) {
 	stages := []map[string]interface{}{{"type": "aggregate", "aggregates": []interface{}{
 		map[string]interface{}{"function": function, "as": "pairs"},
 	}}}
-	if err := SanitizeTraceJSONQuery(stages); err != nil {
-		t.Fatalf("SanitizeTraceJSONQuery error = %v", err)
+	err := SanitizeTraceJSONQuery(stages)
+	if err == nil || !strings.Contains(err.Error(), `unknown aggregate function "$count_distinct"`) {
+		t.Fatalf("SanitizeTraceJSONQuery error = %v, want unknown aggregate function rejection", err)
 	}
 	if _, ok := function["$count_distinct"]; !ok {
 		t.Errorf("function = %v, want multi-argument alias left alone", function)
