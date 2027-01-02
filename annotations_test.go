@@ -11,25 +11,38 @@ import (
 // writeTools is every tool that changes Last9 state. A new write tool must be
 // added here on purpose; any tool not listed must be served as read-only.
 var writeTools = map[string]struct{ destructive, idempotent bool }{
-	"add_drop_rule":               {destructive: true, idempotent: false},
-	"create_dashboard":            {destructive: false, idempotent: false},
-	"update_dashboard":            {destructive: true, idempotent: true},
-	"patch_dashboard":             {destructive: true, idempotent: false},
-	"delete_dashboard":            {destructive: true, idempotent: true},
-	"delete_dashboard_snapshot":   {destructive: true, idempotent: true},
-	"create_alert":                {destructive: false, idempotent: false},
-	"update_alert":                {destructive: true, idempotent: true},
-	"patch_alert":                 {destructive: true, idempotent: true},
-	"delete_alert":                {destructive: true, idempotent: true},
-	"mute_alert_group":            {destructive: true, idempotent: true},
-	"acknowledge_alert":           {destructive: false, idempotent: true},
-	"reassign_alert":              {destructive: false, idempotent: true},
-	"create_notification_channel": {destructive: false, idempotent: false},
-	"attach_notification_channel": {destructive: false, idempotent: true},
-	"detach_notification_channel": {destructive: true, idempotent: true},
-	"delete_notification_channel": {destructive: true, idempotent: false},
-	"create_alert_from_chart":     {destructive: false, idempotent: false},
-	"create_kpi":                  {destructive: false, idempotent: false},
+	"add_drop_rule":                   {destructive: true, idempotent: false},
+	"add_remapping_rule":              {destructive: false, idempotent: false},
+	"create_dashboard":                {destructive: false, idempotent: false},
+	"update_dashboard":                {destructive: true, idempotent: true},
+	"patch_dashboard":                 {destructive: true, idempotent: false},
+	"delete_dashboard":                {destructive: true, idempotent: true},
+	"delete_dashboard_snapshot":       {destructive: true, idempotent: true},
+	"set_dashboard_lock":              {destructive: false, idempotent: true},
+	"create_alert":                    {destructive: false, idempotent: false},
+	"update_alert":                    {destructive: true, idempotent: true},
+	"patch_alert":                     {destructive: true, idempotent: true},
+	"delete_alert":                    {destructive: true, idempotent: true},
+	"mute_alert_group":                {destructive: true, idempotent: true},
+	"acknowledge_alert":               {destructive: false, idempotent: true},
+	"reassign_alert":                  {destructive: false, idempotent: true},
+	"create_notification_channel":     {destructive: false, idempotent: false},
+	"attach_notification_channel":     {destructive: false, idempotent: true},
+	"detach_notification_channel":     {destructive: true, idempotent: true},
+	"delete_notification_channel":     {destructive: true, idempotent: false},
+	"create_alert_from_chart":         {destructive: false, idempotent: false},
+	"create_kpi":                      {destructive: false, idempotent: false},
+	"create_alert_group":              {destructive: false, idempotent: false},
+	"create_loop":                     {destructive: false, idempotent: false},
+	"create_alert_investigation_loop": {destructive: false, idempotent: false},
+	"create_dashboard_report_loop":    {destructive: false, idempotent: false},
+	"create_alert_health_loop":        {destructive: false, idempotent: false},
+	"update_loop":                     {destructive: false, idempotent: true},
+	"set_loop_lifecycle":              {destructive: false, idempotent: true},
+	"preview_loop":                    {destructive: false, idempotent: false},
+	"run_loop":                        {destructive: false, idempotent: false},
+	"run_loop_runbook":                {destructive: false, idempotent: false},
+	"delete_loop":                     {destructive: true, idempotent: true},
 }
 
 func TestDumpToolsServesAnnotations(t *testing.T) {
@@ -65,6 +78,13 @@ func TestDumpToolsServesAnnotations(t *testing.T) {
 		if a.Title == "" || tool.Title != a.Title {
 			t.Errorf("%s: title %q and annotations.title %q must both be set and equal", tool.Name, tool.Title, a.Title)
 		}
+		if tool.Name == "send_feedback" {
+			// A report leaves the caller's organization for the Last9 team.
+			if a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint || a.IdempotentHint || a.OpenWorldHint == nil || !*a.OpenWorldHint {
+				t.Errorf("send_feedback: annotations %+v, want a non-destructive, non-idempotent, open-world write", *a)
+			}
+			continue
+		}
 		if a.OpenWorldHint == nil || *a.OpenWorldHint {
 			t.Errorf("%s: openWorldHint must be served as false", tool.Name)
 		}
@@ -72,6 +92,10 @@ func TestDumpToolsServesAnnotations(t *testing.T) {
 		if !isWrite {
 			if !a.ReadOnlyHint {
 				t.Errorf("%s: read tool must be served with readOnlyHint: true", tool.Name)
+			}
+			// Directories check every hint as an explicit boolean; unset destructiveHint means true.
+			if a.DestructiveHint == nil || *a.DestructiveHint {
+				t.Errorf("%s: read tool must be served with destructiveHint: false", tool.Name)
 			}
 			continue
 		}

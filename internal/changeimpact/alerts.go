@@ -2,16 +2,17 @@ package changeimpact
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 )
 
 // envLabels are the group labels alert rules use to name an environment.
@@ -31,15 +32,25 @@ type alertScope struct {
 // its window, earliest first, one per alert instance. Slices run latest
 // first, so an instance several slices list keeps its newest state.
 func fetchStartedAlerts(ctx context.Context, client *http.Client, cfg models.Config, scope alertScope) ([]StartedAlert, error) {
+	slices := alertMonitorSlices(scope.window)
+	responses := make([]alerting.AlertsResponse, len(slices))
+	fetches := make([]func(context.Context) error, len(slices))
+	for i, q := range slices {
+		fetches[i] = func(ctx context.Context) error {
+			var err error
+			responses[i], err = alerting.FetchAlertsMonitor(ctx, client, cfg, q)
+			return err
+		}
+	}
+	if err := utils.RunOrdered(ctx, fetches...); err != nil {
+		return nil, err
+	}
+	sm := newServiceMatcher(scope.services)
 	seen := map[string]bool{}
 	var started []StartedAlert
-	for _, q := range alertMonitorSlices(scope.window) {
-		resp, err := alerting.FetchAlertsMonitor(ctx, client, cfg, q)
-		if err != nil {
-			return nil, err
-		}
+	for _, resp := range responses {
 		for _, rule := range resp.AlertRules {
-			for _, a := range startedInScope(rule, scope) {
+			for _, a := range startedInScopeWithMatcher(rule, scope, sm) {
 				key := a.RuleID + "\x00" + a.instance
 				if !seen[key] {
 					seen[key] = true
@@ -63,17 +74,29 @@ func fetchStartedAlerts(ctx context.Context, client *http.Client, cfg models.Con
 // rule's; a rule with no instances has nothing firing and yields none. With an
 // env, instances labelled with another env are dropped.
 func startedInScope(rule alerting.AlertRuleData, scope alertScope) []StartedAlert {
+	return startedInScopeWithMatcher(rule, scope, newServiceMatcher(scope.services))
+}
+
+func startedInScopeWithMatcher(rule alerting.AlertRuleData, scope alertScope, sm serviceMatcher) []StartedAlert {
+	if len(scope.services) == 0 || len(rule.Alerts) == 0 {
+		return nil
+	}
 	window := scope.window
+	startUnix, endUnix := window.Start.Unix(), window.End.Unix()
+	groupBest := len(sm.scope)
+	if idx, ok := sm.match(rule.AlertGroupName); ok {
+		groupBest = idx
+	}
 	var out []StartedAlert
 	for _, inst := range rule.Alerts {
 		since := inst.Since
 		if since == 0 {
 			since = rule.Since
 		}
-		if since < window.Start.Unix() || since > window.End.Unix() {
+		if since < startUnix || since > endUnix {
 			continue
 		}
-		service, ok := matchService(rule, inst, scope.services)
+		service, ok := matchServiceWithMatcher(inst, sm, groupBest)
 		if !ok {
 			continue
 		}
@@ -98,9 +121,157 @@ func instanceKey(inst alerting.AlertInstance) string {
 	if inst.LabelHash != "" {
 		return "hash:" + inst.LabelHash
 	}
-	// json.Marshal sorts map keys, so equal label sets give equal keys.
-	labels, _ := json.Marshal(inst.GroupLabels)
-	return "labels:" + string(labels)
+	if len(inst.GroupLabels) == 0 {
+		return "labels:"
+	}
+	var b strings.Builder
+	b.Grow(len("labels:") + len(inst.GroupLabels)*24)
+	b.WriteString("labels:")
+	writeCanonicalMap(&b, inst.GroupLabels)
+	return b.String()
+}
+
+func writeCanonicalMap(b *strings.Builder, m map[string]interface{}) {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	if len(keys) > 1 {
+		sort.Strings(keys)
+	}
+	for _, k := range keys {
+		writeLenPrefixed(b, k)
+		writeCanonicalValue(b, m[k])
+	}
+}
+
+func writeLenPrefixed(b *strings.Builder, s string) {
+	var buf [20]byte
+	b.Write(strconv.AppendInt(buf[:0], int64(len(s)), 10))
+	b.WriteByte(':')
+	b.WriteString(s)
+}
+
+func writeCanonicalValue(b *strings.Builder, v interface{}) {
+	switch val := v.(type) {
+	case string:
+		b.WriteByte('s')
+		writeLenPrefixed(b, val)
+	case nil:
+		b.WriteByte('n')
+	case bool:
+		if val {
+			b.WriteByte('t')
+		} else {
+			b.WriteByte('f')
+		}
+	case float64:
+		var buf [32]byte
+		b.WriteByte('d')
+		b.Write(strconv.AppendFloat(buf[:0], val, 'g', -1, 64))
+		b.WriteByte(';')
+	case int:
+		var buf [20]byte
+		b.WriteByte('i')
+		b.Write(strconv.AppendInt(buf[:0], int64(val), 10))
+		b.WriteByte(';')
+	case int64:
+		var buf [20]byte
+		b.WriteByte('i')
+		b.Write(strconv.AppendInt(buf[:0], val, 10))
+		b.WriteByte(';')
+	case map[string]interface{}:
+		var buf [20]byte
+		b.WriteByte('m')
+		b.Write(strconv.AppendInt(buf[:0], int64(len(val)), 10))
+		b.WriteByte(';')
+		writeCanonicalMap(b, val)
+	case []interface{}:
+		var buf [20]byte
+		b.WriteByte('a')
+		b.Write(strconv.AppendInt(buf[:0], int64(len(val)), 10))
+		b.WriteByte(';')
+		for _, elem := range val {
+			writeCanonicalValue(b, elem)
+		}
+	default:
+		b.WriteByte('u')
+		writeLenPrefixed(b, fmt.Sprint(val))
+	}
+}
+
+type serviceMatcher struct {
+	scope    []string
+	byLower  map[string]int
+	allASCII bool
+}
+
+func newServiceMatcher(scope []string) serviceMatcher {
+	sm := serviceMatcher{scope: scope, allASCII: true}
+	if len(scope) == 0 {
+		return sm
+	}
+	byLower := make(map[string]int, len(scope))
+	for i, s := range scope {
+		lower, ascii := lowerASCII(s)
+		if !ascii {
+			sm.allASCII = false
+			return sm
+		}
+		if _, exists := byLower[lower]; !exists {
+			byLower[lower] = i
+		}
+	}
+	sm.byLower = byLower
+	return sm
+}
+
+func (sm serviceMatcher) match(candidate string) (int, bool) {
+	if sm.allASCII {
+		if lower, ascii := lowerASCII(candidate); ascii {
+			idx, ok := sm.byLower[lower]
+			return idx, ok
+		}
+	}
+	for i, s := range sm.scope {
+		if strings.EqualFold(candidate, s) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func lowerASCII(s string) (string, bool) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return "", false
+		}
+		if c >= 'A' && c <= 'Z' {
+			b := make([]byte, len(s))
+			copy(b, s[:i])
+			b[i] = c + ('a' - 'A')
+			for j := i + 1; j < len(s); j++ {
+				cj := s[j]
+				if cj >= 0x80 {
+					return "", false
+				}
+				if cj >= 'A' && cj <= 'Z' {
+					cj += 'a' - 'A'
+				}
+				b[j] = cj
+			}
+			return string(b), true
+		}
+	}
+	return s, true
+}
+
+func stringValue(v interface{}) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
 }
 
 // matchService reads only service keys: any other label (team, component,
@@ -108,30 +279,47 @@ func instanceKey(inst alerting.AlertInstance) string {
 // group by something else often name the service in an annotation instead;
 // a service label, when present, overrides it.
 func matchService(rule alerting.AlertRuleData, inst alerting.AlertInstance, scope []string) (string, bool) {
-	named := inst.GroupLabels
-	if !hasServiceKey(named) {
-		named = inst.Annotations
+	sm := newServiceMatcher(scope)
+	groupBest := len(sm.scope)
+	if idx, ok := sm.match(rule.AlertGroupName); ok {
+		groupBest = idx
 	}
-	for _, service := range scope {
-		if strings.EqualFold(rule.AlertGroupName, service) {
-			return service, true
+	return matchServiceWithMatcher(inst, sm, groupBest)
+}
+
+func matchServiceWithMatcher(inst alerting.AlertInstance, sm serviceMatcher, groupBest int) (string, bool) {
+	if groupBest == 0 && len(sm.scope) > 0 {
+		return sm.scope[0], true
+	}
+	best := lookupServiceKey(inst.GroupLabels, sm, groupBest)
+	if best == -1 {
+		best = lookupServiceKey(inst.Annotations, sm, groupBest)
+		if best == -1 {
+			best = groupBest
 		}
-		for _, key := range serviceKeys {
-			if v, ok := named[key]; ok && strings.EqualFold(fmt.Sprint(v), service) {
-				return service, true
-			}
-		}
+	}
+	if best < len(sm.scope) {
+		return sm.scope[best], true
 	}
 	return "", false
 }
 
-func hasServiceKey(m map[string]interface{}) bool {
+func lookupServiceKey(m map[string]interface{}, sm serviceMatcher, best int) int {
+	hasKey := false
 	for _, key := range serviceKeys {
-		if _, ok := m[key]; ok {
-			return true
+		v, ok := m[key]
+		if !ok {
+			continue
+		}
+		hasKey = true
+		if idx, found := sm.match(stringValue(v)); found && idx < best {
+			best = idx
 		}
 	}
-	return false
+	if hasKey {
+		return best
+	}
+	return -1
 }
 
 func envLabel(inst alerting.AlertInstance) string {

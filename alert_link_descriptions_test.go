@@ -32,11 +32,14 @@ func TestServedAlertDescriptionsDocumentResultLinks(t *testing.T) {
 			for _, tool := range out.Tools {
 				descriptions[tool.Name] = tool.Description
 			}
-			for _, name := range []string{"create_alert", "update_alert", "patch_alert", "create_alert_from_chart", "create_kpi"} {
+			for _, name := range []string{"create_alert", "update_alert", "patch_alert", "create_alert_from_chart", "create_kpi", "create_alert_group"} {
 				t.Run(name, func(t *testing.T) {
 					want := []string{"_meta.reference_url", "_meta.links", "Open alert", "Open group", "saved rule", "only when the API supplies a group name"}
-					if name == "create_kpi" {
+					switch name {
+					case "create_kpi":
 						want = []string{"_meta.reference_url", "_meta.links", "Open alert group", "groups index"}
+					case "create_alert_group":
+						want = []string{"_meta.reference_url", "_meta.links", "Open alert group", "filtered to this group"}
 					}
 					for _, phrase := range want {
 						if !strings.Contains(descriptions[name], phrase) {
@@ -47,4 +50,20 @@ func TestServedAlertDescriptionsDocumentResultLinks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServedUpdateAlertDescriptionDocumentsOnNoDataOmission(t *testing.T) {
+	tools, _ := servedSurface(t)
+	for _, tool := range tools {
+		if tool.Name != "update_alert" {
+			continue
+		}
+		for _, phrase := range []string{"`on_no_data`", "omission preserves", "empty string clears"} {
+			if !strings.Contains(tool.Description, phrase) {
+				t.Errorf("update_alert description missing %q", phrase)
+			}
+		}
+		return
+	}
+	t.Fatal("update_alert is not served")
 }

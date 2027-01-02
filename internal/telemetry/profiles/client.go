@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +13,7 @@ import (
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 )
 
 // MakeProfilesJSONQueryAPI posts a profiles JSON pipeline to query_range/json.
@@ -92,23 +92,26 @@ func runQueryRange(
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read profiles response: %w", err)
 	}
 
+	sanitizedBody := func() string {
+		return utils.SanitizeUpstreamBody(string(body))
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 		// continue
 	case http.StatusBadRequest:
-		return nil, fmt.Errorf("profiles API invalid range/query (400): %s", string(body))
+		return nil, fmt.Errorf("profiles API invalid range/query (400): %s", sanitizedBody())
 	case http.StatusNotFound:
 		// Tempo only registers /profiles/api/v1 when ProfilesEnabled for the tenant.
 		return nil, fmt.Errorf("profiling is not enabled for your account. Please contact the Last9 team to enable it")
 	case http.StatusRequestTimeout:
-		return nil, fmt.Errorf("profiles API timed out (408): %s", string(body))
+		return nil, fmt.Errorf("profiles API timed out (408): %s", sanitizedBody())
 	default:
-		return nil, fmt.Errorf("profiles API request failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("profiles API request failed with status %d: %s", resp.StatusCode, sanitizedBody())
 	}
 
 	var decoded any

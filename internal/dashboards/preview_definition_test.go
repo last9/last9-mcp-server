@@ -3,9 +3,11 @@ package dashboards
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"last9-mcp/internal/last9api"
@@ -23,6 +25,11 @@ func TestPreviewDashboardValidatesCreateDefinition(t *testing.T) {
 		{"missing name and panels", map[string]any{}, false},
 		{"missing panels", map[string]any{"name": "Example"}, false},
 		{"empty dashboard", map[string]any{"name": "Example", "panels": []any{}}, true},
+		{"null panels", map[string]any{"name": "Example", "panels": nil}, true},
+		{"section get round trip", map[string]any{"name": "Example", "panels": []any{map[string]any{"id": "section-1", "name": "Overview", "layout": nil, "queries": []any{}, "full_width": true, "datasource_id": "", "visualization": map[string]any{"type": "section"}}}}, true},
+		{"section without layout", map[string]any{"name": "Example", "panels": []any{map[string]any{"name": "Overview", "visualization": map[string]any{"type": "section"}}}}, true},
+		{"markdown without layout", map[string]any{"name": "Example", "panels": []any{map[string]any{"name": "Notes", "visualization": map[string]any{"type": "markdown"}}}}, true},
+		{"query without layout", map[string]any{"name": "Example", "panels": []any{map[string]any{"name": "Chart", "visualization": map[string]any{"type": "stat"}, "queries": []any{}}}}, false},
 		{"invalid panel version", map[string]any{"name": "Example", "panels": []any{map[string]any{"name": "Notes", "version": 2, "layout": map[string]any{"x": 0, "y": 0, "w": 12, "h": 4}, "visualization": map[string]any{"type": "markdown"}}}}, false},
 		{"zero panel version", map[string]any{"name": "Example", "panels": []any{map[string]any{"name": "Notes", "version": 0, "layout": map[string]any{"x": 0, "y": 0, "w": 12, "h": 4}, "visualization": map[string]any{"type": "markdown"}}}}, false},
 		{"string panel version", map[string]any{"name": "Example", "panels": []any{map[string]any{"name": "Notes", "version": "bad", "layout": map[string]any{"x": 0, "y": 0, "w": 12, "h": 4}, "visualization": map[string]any{"type": "markdown"}}}}, false},
@@ -51,7 +58,9 @@ func TestPreviewDashboardValidatesCreateDefinition(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if version := asAnySlice(candidate["panels"])[0].(map[string]any)["version"]; version != float64(1) {
+				panel := asAnySlice(candidate["panels"])[0].(map[string]any)
+				visualization, _ := panel["visualization"].(map[string]any)
+				if version := panel["version"]; visualization["type"] != "section" && version != float64(1) {
 					t.Fatalf("prepared version=%v want 1", version)
 				}
 			}
@@ -61,6 +70,47 @@ func TestPreviewDashboardValidatesCreateDefinition(t *testing.T) {
 			}
 			if !tc.valid && validation["definition_error"] == nil {
 				t.Fatalf("missing schema diagnostic: %v", validation)
+			}
+		})
+	}
+}
+
+func TestPreviewDashboardRejectsVariablesCreateRejects(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		t.Errorf("invalid variable made an API call: %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+
+	tests := []struct {
+		name     string
+		variable map[string]any
+		want     string
+	}{
+		{"label without target", map[string]any{"type": "label", "source": "env"}, "variables[0].target is required"},
+		{"query field", map[string]any{"type": "label", "target": "env", "source": "env", "query": "label_values(env)"}, "variables[0].query is unsupported"},
+		{"empty", map[string]any{}, "variables[0].type is required"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			requests.Store(0)
+			args := previewTestArgs()
+			args.Dashboard = map[string]any{"name": "Example", "panels": []any{previewTestPanel("p1", "up")}, "variables": []any{tc.variable}}
+			result, _, err := NewPreviewDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))(context.Background(), nil, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report map[string]any
+			if err := json.Unmarshal([]byte(utils.GetTextContent(t, result)), &report); err != nil {
+				t.Fatal(err)
+			}
+			validation := report["validation"].(map[string]any)
+			if validation["overall"] != "fail" || !strings.Contains(fmt.Sprint(validation["definition_error"]), tc.want) {
+				t.Fatalf("validation=%v want failure containing %q", validation, tc.want)
+			}
+			if got := requests.Load(); got != 0 {
+				t.Fatalf("upstream requests = %d, want 0", got)
 			}
 		})
 	}

@@ -61,7 +61,7 @@ func TestAlertWritesReferencePersistedRule(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if link.IsAbs() || link.Host != "" || link.Path != "/v2/organizations/acme/alerting/groups" || link.Query().Get("rule") != wantID || link.Query().Get("group_id") != groupID || len(link.Query()) != 2 {
+				if !link.IsAbs() || link.Scheme != "https" || link.Host != "app.last9.io" || link.Path != "/v2/organizations/acme/alerting/groups" || link.Query().Get("rule") != wantID || link.Query().Get("group_id") != groupID || len(link.Query()) != 2 {
 					t.Errorf("reference_url = %q, want persisted rule %q in group %q", link, wantID, groupID)
 				}
 				wantLinks := 1
@@ -81,7 +81,7 @@ func TestAlertWritesReferencePersistedRule(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if wire.Meta.Links[1].Label != "Open group" || groupLink.IsAbs() || groupLink.Host != "" || groupLink.Path != link.Path || groupLink.Query().Get("alertGroupNames") != groupName || len(groupLink.Query()) != 1 {
+				if wire.Meta.Links[1].Label != "Open group" || !groupLink.IsAbs() || groupLink.Scheme != "https" || groupLink.Host != "app.last9.io" || groupLink.Path != link.Path || groupLink.Query().Get("alertGroupNames") != groupName || len(groupLink.Query()) != 1 {
 					t.Errorf("incorrect group link: %+v", wire.Meta.Links[1])
 				}
 			})
@@ -157,7 +157,7 @@ func TestUpdateAlertKeepsKnownGroupName(t *testing.T) {
 	if err := json.Unmarshal(raw, &links); err != nil {
 		t.Fatal(err)
 	}
-	if len(links) != 2 || links[1]["url"] != "/v2/organizations/acme/alerting/groups?alertGroupNames=Known+group" {
+	if len(links) != 2 || links[1]["url"] != "https://app.last9.io/v2/organizations/acme/alerting/groups?alertGroupNames=Known+group" {
 		t.Fatalf("lost known group name: %s", raw)
 	}
 }

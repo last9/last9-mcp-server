@@ -75,6 +75,28 @@ func TestGetMonitorForwardsFilters(t *testing.T) {
 	}
 }
 
+func TestGetMonitorDetailsNullMapsBecomeEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"timestamp":1,"window":900,"alert_rules":[{"rule_id":"r","rule_properties":null,"alerts":[{"state":"firing","annotations":null,"group_labels":null}]}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := models.Config{
+		APIBaseURL:   srv.URL,
+		TokenManager: &auth.TokenManager{AccessToken: "t", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+	resp, err := GetMonitorDetails(context.Background(), last9api.NewClient(srv.Client(), cfg), GetMonitorInput{Timestamp: 1, Window: 900})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.AlertRules) != 1 {
+		t.Fatalf("rules = %d", len(resp.AlertRules))
+	}
+	rule := resp.AlertRules[0]
+	if rule.RuleProperties == nil || len(rule.Alerts) != 1 || rule.Alerts[0].Annotations == nil || rule.Alerts[0].GroupLabels == nil {
+		t.Fatalf("null maps were not empty objects: %+v", rule)
+	}
+}
+
 func TestGetMonitorRejectsMissingRules(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/alerts"
 	"last9-mcp/internal/models"
@@ -18,11 +20,11 @@ import (
 
 // DescribeAlertChartArgs holds the input arguments for describe_alert_chart.
 type DescribeAlertChartArgs struct {
-	Surface     string            `json:"surface" jsonschema:"(Required) Surface identifier; currently covered surfaces: discover-service, discover-exceptions"`
-	ChartKey    string            `json:"chart_key" jsonschema:"(Required) Chart key within the surface, for example apdex, error_rate, response_time, exception_count"`
-	ServiceName string            `json:"service_name" jsonschema:"(Required) Service/entity name the chart is scoped to"`
-	Env         string            `json:"env,omitempty" jsonschema:"Environment when the chart distinguishes one, for example prod"`
-	Attributes  map[string]string `json:"attributes,omitempty" jsonschema:"Extra identity dimensions some charts need; use exactly the key names describe reports"`
+	Surface     string            `json:"surface" jsonschema:"(Required) discover-service or discover-exceptions"`
+	ChartKey    string            `json:"chart_key" jsonschema:"(Required) Chart key on the chosen surface"`
+	ServiceName string            `json:"service_name" jsonschema:"(Required) Chart service"`
+	Env         string            `json:"env,omitempty" jsonschema:"Chart environment when applicable"`
+	Attributes  map[string]string `json:"attributes,omitempty" jsonschema:"Exact identity keys from describe_alert_chart"`
 }
 
 // NewDescribeAlertChartHandler returns the MCP tool handler for
@@ -66,7 +68,15 @@ func NewDescribeAlertChartHandler(client *http.Client, cfg models.Config) func(c
 		if json.Unmarshal(body, &described) == nil {
 			recordDescribedChart(requestSession(req), surface+"/"+chartKey, described.Signals)
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil, nil
+		res := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}
+		// Only discover-service charts live on the service page; other surfaces
+		// get no link.
+		if surface == "discover-service" {
+			linkEnd := utils.Now()
+			serviceURL := deeplink.NewBuilderForConfig(cfg).BuildAPMServiceLink(linkEnd.Add(-time.Hour).UnixMilli(), linkEnd.UnixMilli(), serviceName, deeplink.APMCatalogEnvExact(args.Env), "")
+			res.Meta = deeplink.ToMeta(serviceURL)
+		}
+		return res, nil, nil
 	}
 }
 

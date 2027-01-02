@@ -1,0 +1,15 @@
+<head>
+  <script src="https://cdn.last9.io/rum-sdk/builds/stable/v2/l9.umd.js"></script>
+  <script>
+    L9RUM.init({
+      baseUrl: "{{.BaseURL}}",
+      headers: { clientToken: "<client-web-browser-token>" },
+      resourceAttributes: {
+        serviceName: "{{.App}}",
+        deploymentEnvironment: "{{.Env}}",
+        appVersion: "<build-time version, e.g. git SHA>",
+      },
+      sampleRate: 100, // while verifying; lower it for production traffic
+    });
+  </script>
+</head>

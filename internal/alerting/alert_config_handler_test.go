@@ -33,6 +33,7 @@ type alertConfigTestServerState struct {
 	monitorRules               []AlertRuleData
 	monitorStatus              int
 	monitorCalls               atomic.Int32
+	kpiCalls                   atomic.Int32
 }
 
 func applyUpstreamFilters(
@@ -162,6 +163,19 @@ func TestGetAlertConfigHandler_RuleOnlyFilters(t *testing.T) {
 			expectedIDs: []string{"rule-1"},
 		},
 		{
+			name:        "alert_group_id matches a whole ID",
+			args:        GetAlertConfigArgs{AlertGroupID: " ENTITY-2 "},
+			expectedIDs: []string{"rule-2"},
+		},
+		{
+			name: "alert_group_id prefix matches nothing",
+			args: GetAlertConfigArgs{AlertGroupID: "entity-"},
+		},
+		{
+			name: "alert_group_id and rule_id must both match",
+			args: GetAlertConfigArgs{AlertGroupID: "entity-1", RuleID: "rule-2"},
+		},
+		{
 			name: "rule_id exact match",
 			args: GetAlertConfigArgs{
 				RuleID: "rule-2",
@@ -202,9 +216,11 @@ func TestGetAlertConfigHandler_RuleOnlyFilters(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			entities := sampleAlertGroupEntities()
+			entities[0].Entities[0].Name = entities[0].Entities[1].Name + " Canary"
 			state := alertConfigTestServerState{
 				alertRules:         sampleAlertConfigRules(),
-				entityGroups:       sampleAlertGroupEntities(),
+				entityGroups:       entities,
 				alertRulesStatus:   http.StatusOK,
 				entityLookupStatus: http.StatusOK,
 			}
@@ -791,11 +807,23 @@ func newAlertConfigTestServer(
 			}
 			_, _ = w.Write([]byte(`{"error":"entity lookup failed"}`))
 		default:
+			// KPI list: /entities/{entity_id}/kpis
 			// KPI lookup: /entities/{entity_id}/kpis/{kpi_id}
-			if strings.HasPrefix(r.URL.Path, "/entities/") && strings.Contains(r.URL.Path, "/kpis/") {
+			if strings.HasPrefix(r.URL.Path, "/entities/") {
 				parts := strings.Split(r.URL.Path, "/")
-				// path: ["", "entities", entityID, "kpis", kpiID]
-				if len(parts) == 5 {
+				if len(parts) == 4 && parts[3] == "kpis" {
+					state.kpiCalls.Add(1)
+					kpis := make([]kpiResponse, 0, len(state.kpiResponses))
+					for _, kpi := range state.kpiResponses {
+						kpis = append(kpis, kpi)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_ = json.NewEncoder(w).Encode(kpis)
+					return
+				}
+				if len(parts) == 5 && parts[3] == "kpis" {
+					state.kpiCalls.Add(1)
 					kpiID := parts[4]
 					if kpi, ok := state.kpiResponses[kpiID]; ok {
 						w.Header().Set("Content-Type", "application/json")
@@ -986,6 +1014,14 @@ func sampleAlertConfigRules() AlertConfigResponse {
 			Properties:                   map[string]interface{}{"description": "Inventory CPU trend"},
 			GroupTimeseriesNotifications: true,
 		},
+	}
+}
+
+func TestFormatAlertConfigRuleShowsEnabledOnNoDataOnly(t *testing.T) {
+	enabled := formatAlertConfigRule(1, AlertRule{ID: "enabled", OnNoData: ptrString("alert")}, alertConfigRuleDetails{})
+	off := formatAlertConfigRule(2, AlertRule{ID: "off"}, alertConfigRuleDetails{})
+	if !strings.Contains(enabled, "On No Data: alert") || strings.Contains(off, "On No Data") {
+		t.Fatalf("enabled = %q, off = %q", enabled, off)
 	}
 }
 

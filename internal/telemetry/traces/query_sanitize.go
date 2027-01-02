@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"last9-mcp/internal/otelids"
@@ -47,21 +48,33 @@ var traceFilterLogicalOperators = map[string]struct{}{
 // the model can self-correct without waiting for a 400 from the upstream API.
 // Normalizations are applied in place — callers forward the slice they passed in.
 func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
+	aliasesInScope := false
 	for i, stage := range stages {
 		stageType, _ := stage["type"].(string)
 		path := fmt.Sprintf("tracejson_query[%d]", i)
 
+		if stageType == "aggregate" || stageType == "window_aggregate" {
+			if err := rewriteStageAggregateAliases(stage, path); err != nil {
+				return err
+			}
+		}
 		if err := validateStageKeys(stage, stageType, path); err != nil {
 			return err
 		}
 
 		if stageType == "filter" || stageType == "where" {
 			if query, ok := stage["query"]; ok {
+				if err := validateNotNullOperands(query, path+".query"); err != nil {
+					return err
+				}
 				// The backend has no $exists operator (unknown ops compile to
 				// `1=1`) and $notnull compiles to `!= null` (matches nothing in
 				// ClickHouse). Rewrite both to the working idiom before
 				// validation ever sees them. Recurses through $and/$or/$not.
 				rewriteBrokenExistenceOperators(query)
+				if err := expandTraceInOperators(query, path+".query", true); err != nil {
+					return err
+				}
 				rewriteLegacyDotNotationFields(query)
 				if err := validateTraceFilterCondition(query, path+".query"); err != nil {
 					return err
@@ -90,10 +103,42 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 			}
 		}
 
+		if stageType == "select" && !aliasesInScope {
+			if err := normalizeSelectLabels(stage, path); err != nil {
+				return err
+			}
+		}
+		aliasesInScope = aliasesInScope || stageProducesAliases(stageType)
+
+		if stageType == "select" && i == len(stages)-1 {
+			if err := validateFinalSelectBounds(stage, path); err != nil {
+				return err
+			}
+		}
+
 		if parser, _ := stage["parser"].(string); stageType == "parse" && parser == "regexp" {
 			if pattern, ok := stage["pattern"].(string); ok {
 				if err := utils.CheckPipelineRegex(pattern, path+".pattern"); err != nil {
 					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func rewriteStageAggregateAliases(stage map[string]interface{}, path string) error {
+	if function, ok := stage["function"].(map[string]interface{}); ok {
+		if err := telemetry.RewriteAggregateAliases(function); err != nil {
+			return fmt.Errorf("%s.function: %w", path, err)
+		}
+	}
+	aggregates, _ := stage["aggregates"].([]interface{})
+	for i, rawEntry := range aggregates {
+		if entry, ok := rawEntry.(map[string]interface{}); ok {
+			if function, ok := entry["function"].(map[string]interface{}); ok {
+				if err := telemetry.RewriteAggregateAliases(function); err != nil {
+					return fmt.Errorf("%s.aggregates[%d].function: %w", path, i, err)
 				}
 			}
 		}
@@ -112,7 +157,13 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 	sanitized := make([]map[string]interface{}, 0, len(conditions))
 	for i, condition := range conditions {
 		path := fmt.Sprintf("%s[%d]", pathPrefix, i)
+		if err := validateNotNullOperands(condition, path); err != nil {
+			return nil, err
+		}
 		rewriteBrokenExistenceOperators(condition)
+		if err := expandTraceInOperators(condition, path, false); err != nil {
+			return nil, err
+		}
 		flat, err := splitFiltersElement(condition, path)
 		if err != nil {
 			return nil, err
@@ -129,6 +180,40 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 		}
 	}
 	return sanitized, nil
+}
+
+func validateNotNullOperands(value interface{}, path string) error {
+	switch typed := value.(type) {
+	case []interface{}:
+		for i, item := range typed {
+			if err := validateNotNullOperands(item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	case map[string]interface{}:
+		for key, item := range typed {
+			if key == "$exists" || key == "$notnull" {
+				if args, ok := item.([]interface{}); ok && len(args) > 0 {
+					if field, ok := args[0].(string); ok && strings.TrimSpace(field) == "" {
+						return fmt.Errorf("invalid filter condition at %s.%s: %s requires a non-empty string field", path, key, key)
+					}
+				}
+			}
+			if key == "$notnull" {
+				args, ok := item.([]interface{})
+				if !ok || len(args) != 1 {
+					return fmt.Errorf("invalid filter condition at %s.$notnull: $notnull requires exactly one string field", path)
+				}
+				if _, ok := args[0].(string); !ok {
+					return fmt.Errorf("invalid filter condition at %s.$notnull: $notnull requires exactly one string field", path)
+				}
+			}
+			if err := validateNotNullOperands(item, path+"."+key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // splitFiltersElement expands a single filters-array element into one or more
@@ -222,8 +307,8 @@ func wrapTopLevelFilterQuery(query interface{}) interface{} {
 }
 
 // rewriteBrokenExistenceOperators walks a filter condition tree and rewrites
-// $exists and $notnull leaves in place to {"$neq": [field, ""]}. Recurses
-// through $and/$or/$not so nested conditions are covered.
+// $exists and scalar $notnull leaves in place to {"$neq": [field, ""]}.
+// Event $notnull is preserved because event fields are collections.
 func rewriteBrokenExistenceOperators(value interface{}) {
 	switch typed := value.(type) {
 	case []interface{}:
@@ -240,6 +325,148 @@ func rewriteBrokenExistenceOperators(value interface{}) {
 	}
 }
 
+const maxTraceInFilterValues = 50
+
+// expandTraceInOperators rewrites $in/$nin into $eq/$neq conditions in place.
+// allowOr is false for a flat filters array, which cannot hold the $or that a
+// multi-value $in expands to.
+func expandTraceInOperators(value interface{}, path string, allowOr bool) error {
+	switch typed := value.(type) {
+	case []interface{}:
+		for i, item := range typed {
+			if err := expandTraceInOperators(item, fmt.Sprintf("%s[%d]", path, i), allowOr); err != nil {
+				return err
+			}
+		}
+	case map[string]interface{}:
+		_, hasIn := typed["$in"]
+		_, hasNin := typed["$nin"]
+		if !hasIn && !hasNin {
+			for key, item := range typed {
+				if _, isLogical := traceFilterLogicalOperators[key]; isLogical {
+					if err := expandTraceInOperators(item, path+"."+key, allowOr); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		if len(typed) == 1 {
+			// Mutate outside any range over typed: Go may visit a key inserted
+			// mid-iteration and re-expand the generated $eq/$and as an $in.
+			op := "$in"
+			if hasNin {
+				op = "$nin"
+			}
+			expKey, expVal, err := buildTraceInCondition(op, typed[op], path+"."+op, allowOr)
+			if err != nil {
+				return err
+			}
+			delete(typed, op)
+			typed[expKey] = expVal
+			return nil
+		}
+		keys := make([]string, 0, len(typed))
+		for k := range typed {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		entries := make([]interface{}, 0, len(keys))
+		for _, key := range keys {
+			if key == "$in" || key == "$nin" {
+				expKey, expVal, err := buildTraceInCondition(key, typed[key], path+"."+key, allowOr)
+				if err != nil {
+					return err
+				}
+				entries = append(entries, map[string]interface{}{expKey: expVal})
+				continue
+			}
+			child := map[string]interface{}{key: typed[key]}
+			if _, isLogical := traceFilterLogicalOperators[key]; isLogical {
+				if err := expandTraceInOperators(child[key], path+"."+key, allowOr); err != nil {
+					return err
+				}
+			}
+			entries = append(entries, child)
+		}
+		for k := range typed {
+			delete(typed, k)
+		}
+		typed["$and"] = entries
+	}
+	return nil
+}
+
+func buildTraceInCondition(operator string, raw interface{}, path string, allowOr bool) (string, interface{}, error) {
+	inShapeErr := func(detailPath string) error {
+		return fmt.Errorf("invalid %s filter at %s: expected [field, [value1, value2, ...]] with 1 to %d scalar values, or write explicit $or/$and with $eq/$neq", operator, detailPath, maxTraceInFilterValues)
+	}
+	args, ok := raw.([]interface{})
+	if !ok || len(args) != 2 {
+		return "", nil, inShapeErr(path)
+	}
+	field, ok := args[0].(string)
+	if !ok || strings.TrimSpace(field) == "" {
+		return "", nil, inShapeErr(path)
+	}
+	values, ok := args[1].([]interface{})
+	if !ok || len(values) == 0 || len(values) > maxTraceInFilterValues {
+		return "", nil, inShapeErr(path)
+	}
+	if operator == "$in" && len(values) > 1 && !allowOr {
+		return "", nil, fmt.Errorf("invalid $in filter at %s: a filters array ANDs its elements, so $in here takes exactly one value; call once per value or use get_traces with tracejson_query for OR matching", path)
+	}
+
+	eqOp, combiner := "$eq", "$or"
+	if operator == "$nin" {
+		eqOp, combiner = "$neq", "$and"
+	}
+	branches := make([]interface{}, 0, len(values))
+	for i, v := range values {
+		elemPath := fmt.Sprintf("%s[1][%d]", path, i)
+		s, ok := coerceTraceScalarToString(v)
+		if !ok {
+			return "", nil, inShapeErr(elemPath)
+		}
+		pair := []interface{}{field, s}
+		if len(values) == 1 {
+			return eqOp, pair, nil
+		}
+		branches = append(branches, map[string]interface{}{eqOp: pair})
+	}
+	return combiner, branches, nil
+}
+
+func coerceTraceScalarToString(value interface{}) (string, bool) {
+	switch typed := value.(type) {
+	case string:
+		return typed, true
+	case float64:
+		if typed == float64(int64(typed)) {
+			return strconv.FormatInt(int64(typed), 10), true
+		}
+		return strconv.FormatFloat(typed, 'g', -1, 64), true
+	case float32:
+		f := float64(typed)
+		if f == float64(int64(f)) {
+			return strconv.FormatInt(int64(f), 10), true
+		}
+		return strconv.FormatFloat(f, 'g', -1, 32), true
+	case int:
+		return strconv.Itoa(typed), true
+	case int64:
+		return strconv.FormatInt(typed, 10), true
+	case int32:
+		return strconv.FormatInt(int64(typed), 10), true
+	case json.Number:
+		return typed.String(), true
+	case bool:
+		return strconv.FormatBool(typed), true
+	default:
+		return "", false
+	}
+}
+
 func rewriteBrokenExistenceOperatorsInMap(m map[string]interface{}) {
 	for _, op := range brokenExistenceOperators {
 		item, ok := m[op]
@@ -248,6 +475,9 @@ func rewriteBrokenExistenceOperatorsInMap(m map[string]interface{}) {
 		}
 		args, ok := item.([]interface{})
 		if !ok || len(args) == 0 {
+			continue
+		}
+		if op == "$notnull" && targetsEventField(item) {
 			continue
 		}
 		delete(m, op)
@@ -268,6 +498,23 @@ func rewriteBrokenExistenceOperatorsInMap(m map[string]interface{}) {
 	}
 }
 
+func isEventPresence(value interface{}) bool {
+	args, ok := value.([]interface{})
+	if !ok || len(args) != 1 {
+		return false
+	}
+	return targetsEventField(value)
+}
+
+func targetsEventField(value interface{}) bool {
+	args, ok := value.([]interface{})
+	if !ok || len(args) == 0 {
+		return false
+	}
+	field, ok := args[0].(string)
+	return ok && hasWrapping(normalizeTraceFilterField(field), "events['", "']")
+}
+
 func validateTraceFilterCondition(value interface{}, path string) error {
 	switch typed := value.(type) {
 	case []interface{}:
@@ -278,6 +525,12 @@ func validateTraceFilterCondition(value interface{}, path string) error {
 		}
 	case map[string]interface{}:
 		for key, item := range typed {
+			if key == "$notnull" && targetsEventField(item) {
+				if !isEventPresence(item) {
+					return fmt.Errorf("invalid filter condition at %s.$notnull: $notnull requires exactly one event field", path)
+				}
+				continue
+			}
 			if _, isField := traceFilterFieldOperators[key]; isField {
 				continue
 			}
@@ -288,7 +541,7 @@ func validateTraceFilterCondition(value interface{}, path string) error {
 				continue
 			}
 			return fmt.Errorf(
-				"invalid filter condition key %q at %s: keys must be operators ($eq, $neq, $gt, $gte, $lt, $lte, $contains, $notcontains, $icontains, $inotcontains, $icontainsWords, $inotcontainsWords, $regex, $notregex, $iregex, $inotregex, $ieq, $ineq, $containsWords, $notcontainsWords) or logical operators ($and, $or, $not); use the form {%q: [field, value]} — for example {\"$eq\": [\"ServiceName\", \"checkout\"]}. For existence checks use {\"$neq\": [field, \"\"]} — there is no $exists or $notnull operator.",
+				"invalid filter condition key %q at %s: keys must be operators ($eq, $neq, $notnull, $gt, $gte, $lt, $lte, $contains, $notcontains, $icontains, $inotcontains, $icontainsWords, $inotcontainsWords, $regex, $notregex, $iregex, $inotregex, $ieq, $ineq, $containsWords, $notcontainsWords) or logical operators ($and, $or, $not); use the form {%q: [field, value]} — for example {\"$eq\": [\"ServiceName\", \"checkout\"]}. For scalar existence checks use {\"$neq\": [field, \"\"]}; for event fields use {\"$notnull\": [field]}.",
 				key,
 				path,
 				"$eq",
@@ -467,9 +720,20 @@ func rewriteLegacyDotNotationFields(value interface{}) {
 	}
 }
 
-// normalizeTraceFilterField converts legacy dot-notation field references to
-// ClickHouse Map bracket syntax. Already-correct bracket forms pass through.
+// normalizeTraceFilterField converts outer-quoted, ClickHouse-column-prefixed,
+// and legacy dot-notation field references to canonical ClickHouse Map bracket
+// syntax. Already-correct bracket forms pass through.
 func normalizeTraceFilterField(field string) string {
+	field = telemetry.UnwrapQuotedFieldRef(field)
+	if field == "service.name" {
+		return "ServiceName"
+	}
+	if hasWrapping(field, "SpanAttributes['", "']") {
+		return "attributes['" + field[len("SpanAttributes['"):len(field)-2] + "']"
+	}
+	if hasWrapping(field, "ResourceAttributes['", "']") {
+		return "resources['" + field[len("ResourceAttributes['"):len(field)-2] + "']"
+	}
 	if strings.HasPrefix(field, `attributes['`) ||
 		strings.HasPrefix(field, `resources['`) ||
 		strings.HasPrefix(field, `events['`) {
@@ -570,7 +834,7 @@ func validateStageKeys(stage map[string]interface{}, stageType, path string) err
 			return err
 		}
 	}
-	return nil
+	return validateTraceStageKeyAllowlist(stage, stageType, path)
 }
 
 func validateWindowAggregateStage(stage map[string]interface{}, path string) error {
@@ -612,8 +876,14 @@ func validateWindowAggregateStage(stage map[string]interface{}, path string) err
 			msg:      `window_aggregate requires "function", "as", and "window"`,
 		}
 	}
+	if err := sanitizeTraceGroupBy(stage, path); err != nil {
+		return err
+	}
 	if function, ok := stage["function"].(map[string]interface{}); ok {
 		if err := validateTraceQuantileFunction(function, path+".function"); err != nil {
+			return err
+		}
+		if err := sanitizeTraceAggregateFunctionFields(function, path+".function"); err != nil {
 			return err
 		}
 	}
@@ -621,6 +891,10 @@ func validateWindowAggregateStage(stage map[string]interface{}, path string) err
 }
 
 func validateAggregateStage(stage map[string]interface{}, path string) error {
+	if err := sanitizeTraceGroupBy(stage, path); err != nil {
+		return err
+	}
+
 	rawAggregates, ok := stage["aggregates"]
 	if !ok {
 		return nil
@@ -656,10 +930,109 @@ func validateAggregateStage(stage map[string]interface{}, path string) error {
 				)
 			}
 			if function, ok := fn.(map[string]interface{}); ok {
-				if err := validateTraceQuantileFunction(function, fmt.Sprintf("%s.aggregates[%d].function", path, j)); err != nil {
+				fnPath := fmt.Sprintf("%s.aggregates[%d].function", path, j)
+				if err := validateTraceQuantileFunction(function, fnPath); err != nil {
+					return err
+				}
+				if err := sanitizeTraceAggregateFunctionFields(function, fnPath); err != nil {
 					return err
 				}
 			}
+		}
+	}
+	return nil
+}
+
+var traceAggregateFieldArgIndexes = map[string][]int{
+	"$apdex_score":    {1},
+	"$avg":            {0},
+	"$max":            {0},
+	"$median":         {0},
+	"$min":            {0},
+	"$quantile":       {1},
+	"$quantile_exact": {1},
+	"$stddev":         {0},
+	"$stddev_pop":     {0},
+	"$sum":            {0},
+	"$uniq":           {0},
+	"$variance":       {0},
+	"$variance_pop":   {0},
+}
+
+func sanitizeTraceGroupBy(stage map[string]interface{}, path string) error {
+	raw, exists := stage["groupby"]
+	if !exists || raw == nil {
+		return nil
+	}
+	groupby, ok := raw.(map[string]interface{})
+	if !ok {
+		return &tracePipelineError{
+			category: traceCategoryInvalidField,
+			path:     path + ".groupby",
+			msg:      fmt.Sprintf("groupby at %s.groupby must be an object like {\"ServiceName\":\"service\"}, not %T", path, raw),
+		}
+	}
+
+	keys := make([]string, 0, len(groupby))
+	for fieldRef := range groupby {
+		keys = append(keys, fieldRef)
+	}
+	sort.Strings(keys)
+
+	sanitized := make(map[string]interface{}, len(groupby))
+	originalByNormalized := make(map[string]string, len(groupby))
+	for _, fieldRef := range keys {
+		normalized := normalizeTraceFilterField(fieldRef)
+		if targetsEventField([]interface{}{normalized}) {
+			return fmt.Errorf("%s.groupby: event fields cannot be aggregate groupby keys; use get_exceptions for exception counts grouped by type, service, span name, span kind, and environment", path)
+		}
+		if err := validateFieldSyntax(normalized, path+".groupby."+fieldRef); err != nil {
+			return err
+		}
+		if prev, exists := originalByNormalized[normalized]; exists {
+			return &tracePipelineError{
+				category: traceCategoryInvalidField,
+				path:     path + ".groupby",
+				msg:      fmt.Sprintf("groupby collision at %s.groupby: %q and %q both normalize to %q", path, prev, fieldRef, normalized),
+			}
+		}
+		originalByNormalized[normalized] = fieldRef
+		sanitized[normalized] = groupby[fieldRef]
+	}
+
+	stage["groupby"] = sanitized
+	return nil
+}
+
+func sanitizeTraceAggregateFunctionFields(function map[string]interface{}, path string) error {
+	ops := make([]string, 0, len(function))
+	for op := range function {
+		ops = append(ops, op)
+	}
+	sort.Strings(ops)
+
+	for _, op := range ops {
+		indexes, ok := traceAggregateFieldArgIndexes[op]
+		if !ok {
+			continue
+		}
+		args, ok := function[op].([]interface{})
+		if !ok {
+			continue
+		}
+		for _, idx := range indexes {
+			if idx >= len(args) {
+				continue
+			}
+			fieldRef, ok := args[idx].(string)
+			if !ok {
+				continue
+			}
+			normalized := normalizeTraceFilterField(fieldRef)
+			if err := validateFieldSyntax(normalized, fmt.Sprintf("%s.%s[%d]", path, op, idx)); err != nil {
+				return err
+			}
+			args[idx] = normalized
 		}
 	}
 	return nil

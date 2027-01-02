@@ -1,0 +1,14 @@
+// App entry, before any screen renders.
+import { Platform } from "react-native";
+import { L9Rum } from "@last9/rum-react-native";
+
+const isIos = Platform.OS === "ios";
+
+await L9Rum.initialize({
+  baseUrl: "{{.BaseURL}}",
+  origin: isIos ? "ios://<bundle-id>" : "android://<package-name>",
+  clientToken: isIos ? "<ios-client-token>" : "<android-client-token>",
+  serviceName: "{{.App}}",
+  serviceVersion: "<build-time version, e.g. app version + build number>",
+  deploymentEnvironment: "{{.Env}}",
+});

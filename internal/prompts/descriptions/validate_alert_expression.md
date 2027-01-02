@@ -1,5 +1,9 @@
-Dry-run an alert rule expression against an alert group's KPIs without saving anything. Use it before saving an alert rule. Not for Discover charts: if the user pasted PromQL for a Discover chart, do not call this tool. Parameters: entity_id (required, alert group/entity UUID), expression (required, arithmetic over indicators named by their KPI's exact name; at most 3 indicators), indicators_used (required, non-empty; map of each indicator name used in the expression to its KPI UUID owned by entity_id; get the KPI UUIDs and names from get_entity_kpis, which lists every KPI of the group, including ones no rule uses yet). Use each KPI's exact name as its indicator name: this dry-run accepts any name, but saving a rule rejects expression_args keys that are not the bound KPI's name. Write names with spaces, dots or dashes as-is (for example Test Alert / errors), exactly as the saved rule stores them. Only the arithmetic expression over indicators is checked: pass the inner metric expression, not an adaptive_std_cmp(...) wrapper (wrappers fail to parse), and condition and alert_condition are never checked. The check that the indicators yield at least one timeseries together over the last hour runs only when the expression uses more than one indicator. Returns {"valid":true} or {"valid":false,"reason":"..."} describing why it is invalid ("invalid indicator details for X" means that UUID is not a KPI of this alert group); an invalid expression is a normal result, not a tool error. Fix the cause and validate again before saving. What it does and does not check, with examples: read last9://reference/alerting.
+Required entity_id, expression and indicators_used (map of exact KPI names to UUIDs).
+
+Dry-run KPI arithmetic before saving. Not for Discover charts even with pasted PromQL. For up to three indicators map each KPI's exact name to its UUID from get_entity_kpis. Write names with spaces, dots or dashes as-is. Other names may validate yet fail to save.
+
+Omit adaptive_std_cmp wrappers. Conditions are unchecked. Only multiple indicators trigger a joint-series check over the last hour. Fix valid=false using reason and revalidate. See last9://reference/alerting.
 
 ## Pairs well with
-- `create_alert` (save a new rule with this expression)
-- `update_alert` (replace an existing rule's expression)
+- `create_alert`
+- `update_alert`

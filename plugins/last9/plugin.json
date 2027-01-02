@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "last9",
+  "version": "0.1.0",
+  "description": "Investigate production errors, latency, and deployments using Last9 logs, metrics, and traces.",
+  "author": {
+    "name": "Last9",
+    "url": "https://last9.io"
+  },
+  "homepage": "https://last9.io/mcp/",
+  "repository": "https://github.com/last9/last9-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": ["observability", "debugging", "incident-response", "logs", "metrics", "traces"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Last9",
+        "shortDescription": "Investigate production issues",
+        "longDescription": "Connect to Last9 observability data to investigate production errors, latency, and changes around deployments. Requires a Last9 account and authorization to access the relevant telemetry."
+      }
+    }
+  }
+}
