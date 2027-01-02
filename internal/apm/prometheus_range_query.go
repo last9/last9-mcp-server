@@ -56,14 +56,35 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 		if choice.candidates != nil {
 			return ambiguousDatasourceResult(args.Datasource, choice), []PromRangeResponse{}, nil
 		}
-		raw, err := prom.Query(ctx, last9api.NewClient(client, choice.cfg), prom.QueryInput{
+		input := prom.QueryInput{
 			Datasource: promDatasource(choice.cfg),
 			Query:      query,
 			Timestamp:  float64(endTimeParam),
 			Window:     float64(window),
 			Step:       int64(args.Step),
-		})
+		}
+		api := last9api.NewClient(client, choice.cfg)
+		raw, err := prom.Query(ctx, api, input)
+		note := ""
+		if err == nil && emptyPromResult(raw) {
+			resolved, resolveErr := resolveEmptyMetric(ctx, client, choice.cfg, metricNameScope{query: query, start: startTimeParam, end: endTimeParam})
+			if resolveErr != nil {
+				return nil, nil, resolveErr
+			}
+			if resolved.refusal != nil {
+				return withDatasourceNote(resolved.refusal, choice.note), []PromRangeResponse{}, nil
+			}
+			if resolved.query != query {
+				input.Query = resolved.query
+				query = resolved.query
+				raw, err = prom.Query(ctx, api, input)
+				note = resolved.note
+			}
+		}
 		res, out, err := promToolResult(raw, err, choice.note)
+		if res != nil {
+			res = withDatasourceNote(res, note)
+		}
 		res = withMetricsLink(res, choice.cfg, metricsLink{StartSec: startTimeParam, EndSec: endTimeParam, Query: query})
 		if err == nil && res != nil && !res.IsError {
 			if series, parseErr := parsePromTimeSeries(raw); parseErr == nil {

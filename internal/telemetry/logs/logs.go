@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"last9-mcp/internal/constants"
@@ -17,6 +18,7 @@ import (
 	apilogs "last9-mcp/internal/last9api/logs"
 	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/nameresolution"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -200,6 +202,30 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		}
 		return nil, err
 	}
+	note := ""
+	if cfg.PrometheusReadURL != "" && nameresolution.VerifiedEmpty(result) && serviceDiscoveryIndex(args.Index) {
+		prepared, eligible := nameresolution.PrepareServicePipeline(args.LogjsonQuery)
+		if eligible {
+			if matchers, scoped := prepared.EnvironmentMatchers(); scoped {
+				resolution, resolveErr := nameresolution.ResolveService(ctx, client, cfg, nameresolution.ServiceLookup{Requested: prepared.Requested, Telemetry: "logs", Start: startTime / 1000, End: endTime / 1000, Matchers: matchers, Index: args.Index})
+				if resolveErr != nil {
+					return nil, resolveErr
+				}
+				if refusal := resolution.Result(); refusal != nil {
+					return refusal, nil
+				}
+				if resolution.Status == "closest" {
+					args.LogjsonQuery = prepared.WithName(resolution.Canonical)
+					logjsonQuery = args.LogjsonQuery
+					result, err = fetchLogJSONQuery(ctx, client, cfg, logjsonQuery, startTime, endTime, args)
+					if err != nil {
+						return nil, err
+					}
+					note = resolution.Note()
+				}
+			}
+		}
+	}
 	if stages, ok := logjsonQuery.([]map[string]interface{}); ok {
 		endParseCheck := utils.StartToolPhase(ctx, "get_logs", "parse_check")
 		scope := parseCheckScope{client: client, cfg: cfg, startMs: startTime, endMs: endTime, index: args.Index}
@@ -289,14 +315,14 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		},
 	}
 	if summarized {
-		return boundResult(full, cfg.MCPServerInfo)
+		return boundResult(full, note, cfg.MCPServerInfo)
 	}
 	kind, items, err := extractResultItems(result)
 	if err != nil || kind != "streams" {
-		return full, nil
+		return withNote(full, note), nil
 	}
 	count := countLogEntriesInResultItems(items)
-	budget := rawResultBudget{count: count, responseMode: args.ResponseMode}
+	budget := rawResultBudget{count: count, responseMode: args.ResponseMode, note: note}
 	return boundRawResult(full, budget, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
 		limited := mapsClone(result)
 		data := mapsClone(result["data"].(map[string]interface{}))
@@ -308,6 +334,12 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		projectLogTimes(req, limited)
 		return &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(limited)}}}, nil
 	})
+}
+
+// serviceDiscoveryIndex reports whether service-name discovery can scope
+// itself to index: the default index or a physical index by name.
+func serviceDiscoveryIndex(index string) bool {
+	return index == "" || strings.HasPrefix(index, "physical_index:")
 }
 
 func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, logjsonQuery interface{}, startTime, endTime int64, args GetLogsArgs) (map[string]interface{}, error) {
@@ -434,9 +466,10 @@ func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Conf
 		}, utils.StopOnClientError())
 
 	var (
-		baseResponse map[string]interface{}
-		mergedItems  []interface{}
-		remaining    = effectiveLimit
+		baseResponse  map[string]interface{}
+		mergedItems   []interface{}
+		remaining     = effectiveLimit
+		emptyVerified = true
 		// partialErr carries chunk context (e.g. "chunk 3/6 failed: ...") and
 		// is used both for the all-chunks-failed hard error and for the
 		// partial-result annotation when some chunks succeeded. Wrapping the
@@ -465,6 +498,7 @@ func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Conf
 			continue
 		}
 
+		emptyVerified = emptyVerified && nameresolution.VerifiedEmpty(r.Value)
 		resultType, items, err := extractResultItems(r.Value)
 		if err != nil {
 			slog.Error("chunked log query parse failed",
@@ -532,6 +566,9 @@ func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Conf
 		return nil, fmt.Errorf("logs API response missing data object")
 	}
 
+	if mergedItems == nil && emptyVerified {
+		mergedItems = make([]interface{}, 0)
+	}
 	data["result"] = mergedItems
 	data["resultType"] = "streams"
 	if partialErr != nil {

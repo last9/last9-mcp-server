@@ -48,9 +48,28 @@ func NewGetMetricStatusHandler(client *http.Client, cfg models.Config) func(cont
 			return ambiguousDatasourceResult(args.Datasource, choice), nil, nil
 		}
 		endTime := utils.Now().UTC().Unix()
-		status, err := computeGetMetricStatus(ctx, client, choice.cfg, metricStatusRequest{Args: args, EndTime: endTime})
+		probe := metricStatusRequest{Args: args, EndTime: endTime}
+		status, err := computeGetMetricStatus(ctx, client, choice.cfg, probe)
 		if err != nil {
 			return nil, nil, err
+		}
+		note := ""
+		if !status.Live {
+			resolved, resolveErr := resolveEmptyMetric(ctx, client, choice.cfg, metricNameScope{query: args.Metric, start: endTime - int64(args.WindowMinutes*60), end: endTime})
+			if resolveErr != nil {
+				return nil, nil, resolveErr
+			}
+			if resolved.refusal != nil {
+				return withDatasourceNote(resolved.refusal, choice.note), nil, nil
+			}
+			if resolved.query != args.Metric {
+				probe.Args.Metric = resolved.query
+				status, err = computeGetMetricStatus(ctx, client, choice.cfg, probe)
+				if err != nil {
+					return nil, nil, err
+				}
+				note = resolved.note
+			}
 		}
 		// HTML escaping would show the note's <fragment> placeholder as <fragment>.
 		var payload bytes.Buffer
@@ -60,13 +79,13 @@ func NewGetMetricStatusHandler(client *http.Client, cfg models.Config) func(cont
 			return nil, nil, fmt.Errorf("failed to marshal get_metric_status response: %w", err)
 		}
 		startTime := endTime - int64(math.Round(args.WindowMinutes*60))
-		res := withDatasourceNote(&mcp.CallToolResult{
+		res := withDatasourceNote(withDatasourceNote(&mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: strings.TrimSuffix(payload.String(), "\n")}},
-		}, choice.note)
+		}, choice.note), note)
 		return withMetricsLink(res, choice.cfg, metricsLink{
 			StartSec: startTime,
 			EndSec:   endTime,
-			Query:    metricSelector(strings.TrimSpace(args.Metric)),
+			Query:    metricSelector(strings.TrimSpace(probe.Args.Metric)),
 		}), nil, nil
 	}
 }
@@ -115,7 +134,7 @@ func computeGetMetricStatus(ctx context.Context, client *http.Client, queryCfg m
 	err = utils.RunOrdered(ctx,
 		func(ctx context.Context) error {
 			var err error
-			ages, err = queryInstantValues(ctx, client, queryCfg, ageQuery, endTime)
+			ages, _, err = queryInstantValues(ctx, client, queryCfg, ageQuery, endTime)
 			return err
 		},
 		func(ctx context.Context) error {
@@ -169,45 +188,45 @@ func promDurationFromMinutes(minutes float64) string {
 }
 
 func queryInstantScalar(ctx context.Context, client *http.Client, cfg models.Config, query string, endTime int64) (float64, error) {
-	vals, err := queryInstantValues(ctx, client, cfg, query, endTime)
+	vals, complete, err := queryInstantValues(ctx, client, cfg, query, endTime)
 	if err != nil {
 		return 0, err
-	}
-	if len(vals) == 0 {
-		return 0, nil
 	}
 	sum := 0.0
 	for _, v := range vals {
 		sum += v
 	}
+	// Discarded samples cannot establish absence, even alongside a valid zero.
+	if sum <= 0 && !complete {
+		return 0, fmt.Errorf("metric count response contains invalid samples; cannot establish absence")
+	}
 	return sum, nil
 }
 
-func queryInstantValues(ctx context.Context, client *http.Client, cfg models.Config, query string, endTime int64) ([]float64, error) {
+func queryInstantValues(ctx context.Context, client *http.Client, cfg models.Config, query string, endTime int64) ([]float64, bool, error) {
 	series, err := prom.QueryInstant(ctx, last9api.NewClient(client, cfg), prom.QueryInstantInput{
 		Datasource: prom.Datasource{ReadURL: cfg.PrometheusReadURL, Username: cfg.PrometheusUsername, Password: cfg.PrometheusPassword},
 		Query:      query,
 		Timestamp:  endTime,
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	complete := true
 	out := make([]float64, 0, len(series))
 	for _, s := range series {
 		v, err := parsePromInstantValue(s.Value)
-		if err != nil {
-			continue
-		}
-		if math.IsNaN(v) || math.IsInf(v, 0) {
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			complete = false
 			continue
 		}
 		out = append(out, v)
 	}
-	return out, nil
+	return out, complete, nil
 }
 
 func inferIntervalSeconds(ctx context.Context, client *http.Client, cfg models.Config, sel, dur string, endTime int64) (*float64, error) {
-	vals, err := queryInstantValues(ctx, client, cfg, fmt.Sprintf("scrape_interval(%s[%s])", sel, dur), endTime)
+	vals, _, err := queryInstantValues(ctx, client, cfg, fmt.Sprintf("scrape_interval(%s[%s])", sel, dur), endTime)
 	if err != nil {
 		return nil, err
 	}

@@ -162,3 +162,7 @@ Use it instead of paging raw lines during novelty triage. Counts are within each
 Interpret `comparison_basis` exactly: `rate_per_minute` means both samples are complete; `estimated_rate_per_minute` scales a capped sample using its exact total; `share_of_sample` means at least one capped window has unknown volume. Under `share_of_sample`, increased/decreased describe sample share, not event rate. When the relevant window is capped, new means absent from the baseline sample and disappeared means absent from the current sample, not absent from all logs.
 
 An empty `patterns` list means no template crossed both `change_factor` and `min_count`, not that the windows are unchanged. `below_min_count_patterns`: templates that changed but did not meet the count threshold. Check it and `sample_limit_reached` before calling the windows unchanged. Do not lower thresholds merely to manufacture a finding. Quote the comparison basis and disclose sampling or truncation.
+
+## Name resolution
+
+After an empty exact query, eligible service names may resolve against a successful listing for this telemetry and scope. A safe match adds a separate closest match note; ambiguous names return bounded candidates without measurements, and discovery failures remain errors. Query time bounds and filters stay fixed. Regexes, negative filters and derived service fields are not rewritten. See `last9://reference/investigation` for eligibility and limitations.

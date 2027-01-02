@@ -31,6 +31,7 @@
       "get_log_services",
       "get_logs",
       "get_loop",
+      "get_metric_status",
       "get_related_logs",
       "get_rum_network",
       "get_rum_session",

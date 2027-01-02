@@ -115,12 +115,32 @@ func NewPromqlInstantQueryHandler(client *http.Client, cfg models.Config) func(c
 		if choice.candidates != nil {
 			return ambiguousDatasourceResult(args.Datasource, choice), []PromInstantResponse{}, nil
 		}
-		raw, err := prom.QueryInstantRaw(ctx, last9api.NewClient(client, choice.cfg), prom.QueryInstantInput{
+		input := prom.QueryInstantInput{
 			Datasource: promDatasource(choice.cfg),
 			Query:      query,
 			Timestamp:  timeParam,
-		})
+		}
+		api := last9api.NewClient(client, choice.cfg)
+		raw, err := prom.QueryInstantRaw(ctx, api, input)
+		note := ""
+		if err == nil && emptyPromResult(raw) {
+			resolved, resolveErr := resolveEmptyMetric(ctx, client, choice.cfg, metricNameScope{query: query, start: timeParam - 300, end: timeParam})
+			if resolveErr != nil {
+				return nil, nil, resolveErr
+			}
+			if resolved.refusal != nil {
+				return withDatasourceNote(resolved.refusal, choice.note), []PromInstantResponse{}, nil
+			}
+			if resolved.query != query {
+				input.Query = resolved.query
+				raw, err = prom.QueryInstantRaw(ctx, api, input)
+				note = resolved.note
+			}
+		}
 		res, out, err := promToolResult(raw, err, choice.note)
-		return withMetricsLink(res, choice.cfg, metricsLink{StartSec: timeParam - instantQueryLinkWindow, EndSec: timeParam, Query: query}), out, err
+		if res != nil {
+			res = withDatasourceNote(res, note)
+		}
+		return withMetricsLink(res, choice.cfg, metricsLink{StartSec: timeParam - instantQueryLinkWindow, EndSec: timeParam, Query: input.Query}), out, err
 	}
 }

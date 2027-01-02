@@ -16,6 +16,7 @@ import (
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/nameresolution"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -40,6 +41,7 @@ type ServiceLogsResponse struct {
 	WindowSource       string         `json:"window_source,omitempty"`
 	WindowMinutes      int            `json:"window_minutes,omitempty"`
 	coverageStatus     string
+	emptyVerified      bool
 }
 
 // LogEntry represents a single log entry
@@ -142,7 +144,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		// Get time range using existing utility
-		startTime, endTime, err := utils.GetTimeRange(params, lookbackMinutes)
+		startTime, endTime, err := utils.GetTimeRangeAt(params, lookbackMinutes, utils.Now().UTC().Truncate(time.Second))
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid time range: %w", err)
 		}
@@ -174,6 +176,43 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		logs, err := fetchServiceLogs(ctx, client, cfg, args.ServiceName, startTime, endTime, limit, logjsonQuery, normalizedIndex, projection)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to fetch service logs: %w", err)
+		}
+
+		note := ""
+		prepared, eligible := nameresolution.PrepareServicePipeline(logjsonQuery)
+		var matchers []string
+		if eligible {
+			matchers, eligible = prepared.EnvironmentMatchers()
+		}
+		if eligible && cfg.PrometheusReadURL != "" && logs.Count == 0 && logs.emptyVerified && serviceDiscoveryIndex(normalizedIndex) {
+			failed, coverageErr := logs.chunksFailed()
+			if coverageErr == nil && failed == 0 && !logs.mayMissLines(limit) {
+				lookup := nameresolution.ServiceLookup{Requested: args.ServiceName, Telemetry: "logs", Start: startTime.Unix(), End: endTime.Unix(), Index: normalizedIndex, Matchers: matchers}
+
+				resolution, resolveErr := nameresolution.ResolveService(ctx, client, cfg, lookup)
+				if resolveErr != nil {
+					return nil, nil, resolveErr
+				}
+				if refusal := resolution.Result(); refusal != nil {
+					return refusal, nil, nil
+				}
+				if resolution.Status == "closest" {
+					args.ServiceName = resolution.Canonical
+					logjsonQuery = buildServiceLogsQuery(args.ServiceName, args.SeverityFilters, args.BodyFilters)
+					if args.Env != "" {
+						logjsonQuery = addServiceLogsEnvFilter(logjsonQuery, args.Env)
+					}
+					logjsonQuery, err = applyServiceLogsStructuredFilters(logjsonQuery, extraConditions, parseStages)
+					if err != nil {
+						return nil, nil, err
+					}
+					logs, err = fetchServiceLogs(ctx, client, cfg, args.ServiceName, startTime, endTime, limit, logjsonQuery, normalizedIndex, projection)
+					if err != nil {
+						return nil, nil, fmt.Errorf("failed to fetch service logs: %w", err)
+					}
+					note = resolution.Note()
+				}
+			}
 		}
 		logs.HTTPStatusField = statusField
 		matchedTermCounts := annotateBodyFilterMatches(logs.Logs, args.BodyFilters)
@@ -252,14 +291,14 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			},
 		}
 		if summarized {
-			bounded, err := boundResult(full, cfg.MCPServerInfo)
-			return bounded, nil, err
+			res, err := boundResult(full, note, cfg.MCPServerInfo)
+			return res, nil, err
 		}
-		bounded, err := boundServiceLogsRawResult(full, serviceLogsBoundRequest{
+		res, err := boundServiceLogsRawResult(full, serviceLogsBoundRequest{
 			req: req, logs: logs, rows: rawRows, rowsComplete: rawRowsComplete,
-			meta: meta, query: logjsonQuery, bounds: bounds, limit: limit, info: cfg.MCPServerInfo, args: args,
+			meta: meta, query: logjsonQuery, bounds: bounds, limit: limit, info: cfg.MCPServerInfo, args: args, note: note,
 		})
-		return bounded, nil, err
+		return res, nil, err
 	}
 }
 
@@ -274,6 +313,7 @@ type serviceLogsBoundRequest struct {
 	limit        int
 	info         *mcp.Implementation
 	args         GetServiceLogsArgs
+	note         string
 }
 
 func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundRequest) (*mcp.CallToolResult, error) {
@@ -300,7 +340,7 @@ func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundReque
 			limitedMeta["last9/coverage"] = coverage
 		}
 	}
-	budget := rawResultBudget{count: count, responseMode: r.args.ResponseMode, upperBound: upperBound}
+	budget := rawResultBudget{count: count, responseMode: r.args.ResponseMode, upperBound: upperBound, note: r.note}
 	return boundRawResult(full, budget, r.info, func(n int) (*mcp.CallToolResult, error) {
 		limited := *r.logs
 		limited.Logs = r.logs.Logs[:n]
@@ -772,6 +812,7 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 		Count:          len(logs),
 		Logs:           logs,
 		coverageStatus: coverageStatus,
+		emptyVerified:  verified && len(logs) == 0,
 	}, nil
 }
 
@@ -804,11 +845,12 @@ func fetchServiceLogsViaSearchAPI(
 	}
 
 	response := &ServiceLogsResponse{
-		Service:   service,
-		StartTime: startTime.Format(time.RFC3339),
-		EndTime:   endTime.Format(time.RFC3339),
-		Count:     len(logs),
-		Logs:      logs,
+		emptyVerified: nameresolution.VerifiedEmpty(result),
+		Service:       service,
+		StartTime:     startTime.Format(time.RFC3339),
+		EndTime:       endTime.Format(time.RFC3339),
+		Count:         len(logs),
+		Logs:          logs,
 	}
 	if total, ok := result["total_matching_lines"].(int); ok {
 		response.TotalMatchingLines = &total
@@ -829,7 +871,7 @@ func fetchServiceLogsChunk(ctx context.Context, client *http.Client, cfg models.
 	}
 
 	logs := parseServiceLogEntries(apiResponse, service, projections...)
-	return serviceLogsChunkResult{logs: logs, verified: serviceLogsResultVerified(apiResponse, logs)}, nil
+	return serviceLogsChunkResult{logs: logs, verified: serviceLogsResultVerified(apiResponse, logs) && (len(logs) > 0 || nameresolution.VerifiedEmpty(apiResponse))}, nil
 }
 
 func parseServiceLogEntries(apiResponse map[string]any, service string, projections ...serviceLogProjection) []LogEntry {
