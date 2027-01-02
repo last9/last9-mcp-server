@@ -57,6 +57,16 @@ func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 	}
 }
 
+// Both partial-result fields change how the shifts read, so the caller must
+// know to look for them before the first call.
+func TestGetProfileDiffDescriptionNamesPartialResultFields(t *testing.T) {
+	for _, want := range []string{"`no_data_windows`", "`truncated_windows`"} {
+		if !strings.Contains(prompts.GetProfileDiffDescription, want) {
+			t.Errorf("get_profile_diff description missing %q", want)
+		}
+	}
+}
+
 // Each sample is an instant, so short firings need the smallest step the
 // 100-sample cap allows; alert_state_since evals fail without this advice.
 func TestGetAlertRuleStateDescriptionSteersDidItFireToSmallestStep(t *testing.T) {
@@ -145,6 +155,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_notification_channels.md":         prompts.GetNotificationChannelsDescription,
 	"get_profile_services.md":              prompts.GetProfileServicesDescription,
 	"get_profile_summary.md":               prompts.GetProfileSummaryDescription,
+	"get_profile_diff.md":                  prompts.GetProfileDiffDescription,
 	"get_service_dependency_graph.md":      prompts.GetServiceDependencyGraphDetails,
 	"get_service_environments.md":          prompts.GetServiceEnvironmentsDescription,
 	"get_service_logs_base.md":             prompts.GetServiceLogsDescription,
@@ -220,31 +231,32 @@ var promptDescriptionFiles = map[string]string{
 }
 
 var simplePromptDescriptionFiles = map[string]bool{
-	"create_alert.md":                 true,
-	"delete_alert.md":                 true,
-	"patch_alert.md":                  true,
-	"patch_dashboard.md":              true,
-	"recommend_alert_config.md":       true,
-	"update_alert.md":                 true,
-	"add_drop_rule.md":                true,
-	"create_dashboard.md":             true,
-	"delete_dashboard.md":             true,
-	"delete_dashboard_snapshot.md":    true,
-	"get_alert_evidence.md":           true,
-	"get_dashboard.md":                true,
-	"get_dashboard_snapshot.md":       true,
-	"get_drop_rules.md":               true,
-	"get_exception_fix_status.md":     true,
-	"get_notification_channels.md":    true,
-	"investigate_exception_case.md":   true,
-	"list_dashboard_snapshots.md":     true,
-	"list_dashboards.md":              true,
-	"list_datasources.md":             true,
+	"create_alert.md":                  true,
+	"delete_alert.md":                  true,
+	"patch_alert.md":                   true,
+	"patch_dashboard.md":               true,
+	"recommend_alert_config.md":        true,
+	"update_alert.md":                  true,
+	"add_drop_rule.md":                 true,
+	"create_dashboard.md":              true,
+	"delete_dashboard.md":              true,
+	"delete_dashboard_snapshot.md":     true,
+	"get_alert_evidence.md":            true,
+	"get_dashboard.md":                 true,
+	"get_profile_diff.md":              true,
+	"get_dashboard_snapshot.md":        true,
+	"get_drop_rules.md":                true,
+	"get_exception_fix_status.md":      true,
+	"get_notification_channels.md":     true,
+	"investigate_exception_case.md":    true,
+	"list_dashboard_snapshots.md":      true,
+	"list_dashboards.md":               true,
+	"list_datasources.md":              true,
 	"list_exception_fix_candidates.md": true,
-	"preview_exception_fix.md":        true,
-	"request_exception_fix_pr.md":     true,
-	"update_dashboard.md":             true,
-	"validate_dashboard.md":           true,
+	"preview_exception_fix.md":         true,
+	"request_exception_fix_pr.md":      true,
+	"update_dashboard.md":              true,
+	"validate_dashboard.md":            true,
 }
 
 func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
