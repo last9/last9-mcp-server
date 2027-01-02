@@ -159,7 +159,7 @@ func formatEntityAlertRulesResponse(rules AlertConfigResponse) string {
 				}
 			}
 		}
-		writeAlertRuleProperties(&b, rule, -1)
+		writeAlertRuleProperties(&b, rule, -1, -1)
 		b.WriteByte('\n')
 	}
 	return b.String()

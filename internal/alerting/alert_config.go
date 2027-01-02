@@ -858,8 +858,8 @@ func formatAlertGroupLabels(labels map[string]string) string {
 
 // writeAlertRuleProperties renders the properties patch_alert sets, so a patch can be read
 // back; it writes nothing when no property has a value. Values longer than a non-negative
-// textCap are shortened.
-func writeAlertRuleProperties(b *strings.Builder, rule AlertRule, textCap int) {
+// textCap are shortened, and properties past a non-negative propertyCap are counted, not listed.
+func writeAlertRuleProperties(b *strings.Builder, rule AlertRule, textCap, propertyCap int) {
 	if len(rule.Properties) == 0 {
 		return
 	}
@@ -868,15 +868,27 @@ func writeAlertRuleProperties(b *strings.Builder, rule AlertRule, textCap int) {
 		propKeys = append(propKeys, k)
 	}
 	sort.Strings(propKeys)
-	wroteHeader := false
+	written, omitted := 0, 0
 	for _, k := range propKeys {
-		if value, ok := formatAlertRuleProperty(rule.Properties[k]); ok {
-			if !wroteHeader {
-				b.WriteString("  Properties:\n")
-				wroteHeader = true
-			}
-			fmt.Fprintf(b, "    %s: %s\n", k, clipAlertRuleText(value, textCap))
+		value, ok := formatAlertRuleProperty(rule.Properties[k])
+		if !ok {
+			continue
 		}
+		if propertyCap >= 0 && written >= propertyCap {
+			omitted++
+			continue
+		}
+		if written == 0 {
+			b.WriteString("  Properties:\n")
+		}
+		written++
+		fmt.Fprintf(b, "    %s: %s\n", k, clipAlertRuleText(value, textCap))
+	}
+	if omitted > 0 {
+		if written == 0 {
+			b.WriteString("  Properties:\n")
+		}
+		fmt.Fprintf(b, "    [truncated %d properties]\n", omitted)
 	}
 }
 
@@ -920,25 +932,35 @@ type alertConfigRuleDetails struct {
 	channelsErr  string
 }
 
-// formatAlertConfigRule renders one rule. A rule longer than maxBytes (when positive) has its
-// free text (names, expressions, PromQL, labels, properties) shortened, longest first, so the
-// structured fields after it survive and a page's cursor never points past a cut rule.
+// formatAlertConfigRule renders one rule. A rule longer than maxBytes (when positive) has its free
+// text shortened, longest first, then its trailing properties counted instead of listed, so its
+// structured fields survive and a page's cursor never points past a cut rule.
 func formatAlertConfigRule(position int, rule AlertRule, details alertConfigRuleDetails, maxBytes int) string {
-	entry := renderAlertConfigRule(position, rule, details, -1)
+	render := func(textCap, propertyCap int) string {
+		return renderAlertConfigRule(position, rule, details, textCap, propertyCap)
+	}
+	entry := render(-1, -1)
 	if maxBytes <= 0 || len(entry) <= maxBytes {
 		return entry
 	}
 	// The longest value each free-text field may keep; rendering grows with it.
 	textCap := sort.Search(len(entry), func(c int) bool {
-		return len(renderAlertConfigRule(position, rule, details, c)) > maxBytes
+		return len(render(c, -1)) > maxBytes
 	}) - 1
-	entry = renderAlertConfigRule(position, rule, details, max(textCap, 0))
+	entry = render(max(textCap, 0), -1)
 	// Marker digits make the length not quite monotonic in textCap; settle any overshoot.
 	for textCap > 0 && len(entry) > maxBytes {
 		textCap /= 2
-		entry = renderAlertConfigRule(position, rule, details, textCap)
+		entry = render(textCap, -1)
 	}
-	return entry
+	if len(entry) <= maxBytes {
+		return entry
+	}
+	// Many short properties leave no text to shorten; list as many as fit.
+	propertyCap := sort.Search(len(rule.Properties), func(n int) bool {
+		return len(render(0, n)) > maxBytes
+	}) - 1
+	return render(0, max(propertyCap, 0))
 }
 
 // clipAlertRuleText keeps the first textCap bytes of s (on a rune boundary) and says how many
@@ -951,10 +973,14 @@ func clipAlertRuleText(s string, textCap int) string {
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return fmt.Sprintf("%s [truncated %d bytes]", s[:cut], len(s)-cut)
+	// A value shorter than its marker stays whole: clipping it would only grow the rule.
+	if clipped := fmt.Sprintf("%s [truncated %d bytes]", s[:cut], len(s)-cut); len(clipped) < len(s) {
+		return clipped
+	}
+	return s
 }
 
-func renderAlertConfigRule(position int, rule AlertRule, details alertConfigRuleDetails, textCap int) string {
+func renderAlertConfigRule(position int, rule AlertRule, details alertConfigRuleDetails, textCap, propertyCap int) string {
 	clip := func(s string) string { return clipAlertRuleText(s, textCap) }
 	var b strings.Builder
 	fmt.Fprintf(&b, "Alert Rule %d:\n", position)
@@ -1046,7 +1072,7 @@ func renderAlertConfigRule(position int, rule AlertRule, details alertConfigRule
 		fmt.Fprintf(&b, "  Error Since: %s\n", errorTime)
 	}
 
-	writeAlertRuleProperties(&b, rule, textCap)
+	writeAlertRuleProperties(&b, rule, textCap, propertyCap)
 
 	createdTime := time.Unix(rule.CreatedAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
 	updatedTime := time.Unix(rule.UpdatedAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
