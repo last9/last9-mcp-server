@@ -3,6 +3,7 @@ package apm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -369,5 +370,85 @@ func TestSearchReplaysRejectsExplicitZeroWithinMSOnFirstStep(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("expected zero upstream requests, got %d", hits.Load())
+	}
+}
+
+func TestSearchReplaysCapsRenderedResultAndResumesAfterLastSession(t *testing.T) {
+	const stream = "12345678-1234-1234-1234-123456789011"
+	var limits []float64
+	var cursors []any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		limit := int(body["limit"].(float64))
+		limits = append(limits, body["limit"].(float64))
+		cursors = append(cursors, body["cursor"])
+		steps := make([]map[string]any, 5)
+		for i := range steps {
+			steps[i] = map[string]any{"kind": "click", "stream_id": stream, "timestamp_ms": 101000, "offset_ms": 0}
+		}
+		sessions := make([]map[string]any, limit)
+		for i := range sessions {
+			sessions[i] = map[string]any{"session_id": fmt.Sprintf("%04d%s", i, strings.Repeat("s", 508)), "last_activity_ms": 105000, "duration_ms": 0, "matched_steps": steps}
+		}
+		// The cursor resumes after the last returned session, so it depends on the page size.
+		if err := json.NewEncoder(w).Encode(map[string]any{"sessions": sessions, "next_cursor": fmt.Sprintf("after_%d", limit), "truncated": true}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+
+	click := SearchReplayStepArgs{Kind: "click"}
+	args := SearchReplaysArgs{
+		Application: strings.Repeat("a", 512),
+		Environment: strings.Repeat("e", 512),
+		From:        100,
+		To:          111,
+		Limit:       200,
+		Cursor:      "start",
+		Steps:       []SearchReplayStepArgs{click, click, click, click, click},
+	}
+	result, _, err := NewSearchReplaysHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	raw := result.Content[0].(*mcp.TextContent).Text
+	if len(raw) > searchReplaysResultBytes {
+		t.Fatalf("rendered result = %d bytes; cap is %d", len(raw), searchReplaysResultBytes)
+	}
+	var decoded searchReplaysOutput
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatalf("decode output: %v", err)
+	}
+	kept := len(decoded.Sessions)
+	if kept == 0 || kept >= 200 || decoded.LimitReducedTo != kept {
+		t.Fatalf("kept %d sessions, limit_reduced_to %d", kept, decoded.LimitReducedTo)
+	}
+	if len(limits) != 2 || limits[1] != float64(kept) || cursors[1] != "start" {
+		t.Fatalf("expected one refetch of the same cursor with limit %d; limits %v cursors %v", kept, limits, cursors)
+	}
+	if decoded.NextCursor != fmt.Sprintf("after_%d", kept) || !decoded.Truncated {
+		t.Fatalf("next_cursor %q does not resume after the returned sessions", decoded.NextCursor)
+	}
+}
+
+func TestSearchReplaysSmallPageIsNotRefetched(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"sessions":[{"session_id":"s1","last_activity_ms":105000,"duration_ms":0,"matched_steps":[{"kind":"click","stream_id":"12345678-1234-1234-1234-123456789011","timestamp_ms":101000,"offset_ms":0}]}],"next_cursor":"","truncated":false}`))
+	}))
+	defer srv.Close()
+	args := SearchReplaysArgs{Application: "cart", Environment: "test", From: 100, To: 111, Steps: []SearchReplayStepArgs{{Kind: "click"}}}
+	result, _, err := NewSearchReplaysHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	raw := result.Content[0].(*mcp.TextContent).Text
+	if calls.Load() != 1 || strings.Contains(raw, "limit_reduced_to") {
+		t.Fatalf("small page: %d calls, result %s", calls.Load(), raw)
 	}
 }
