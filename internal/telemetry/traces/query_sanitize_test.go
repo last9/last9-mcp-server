@@ -313,6 +313,35 @@ func TestSanitizeTraceJSONQuery_ValidatesQuantileArguments(t *testing.T) {
 	}
 }
 
+func TestSanitizeTraceJSONQuery_ValidatesQuantileExactArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []interface{}
+		wantPath string
+	}{
+		{"valid", []interface{}{0.99, "Duration"}, ""},
+		{"field only", []interface{}{"Duration"}, "tracejson_query[0].function.$quantile_exact"},
+		{"swapped", []interface{}{"Duration", 0.99}, "tracejson_query[0].function.$quantile_exact[0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := SanitizeTraceJSONQuery([]map[string]interface{}{{
+				"type": "window_aggregate", "function": map[string]interface{}{"$quantile_exact": tc.args},
+				"as": "p99", "window": []interface{}{"5", "minutes"},
+			}})
+			if tc.wantPath == "" {
+				if err != nil {
+					t.Fatalf("valid $quantile_exact rejected: %v", err)
+				}
+				return
+			}
+			var pipelineErr *tracePipelineError
+			if err == nil || !errors.As(err, &pipelineErr) || pipelineErr.Path() != tc.wantPath || !strings.Contains(err.Error(), "$quantile_exact at tracejson_query[0].function.$quantile_exact must be exactly [level, field]") {
+				t.Fatalf("expected actionable $quantile_exact error at %s, got: %v", tc.wantPath, err)
+			}
+		})
+	}
+}
+
 func TestSanitizeTraceJSONQuery_WrongAggregateKeys(t *testing.T) {
 	tests := []struct {
 		name        string
