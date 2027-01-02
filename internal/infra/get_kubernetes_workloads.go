@@ -212,7 +212,10 @@ func mergeK8sWorkloads(phaseSeries, rstSeries []prom.InstantSeries, workloadFilt
 		if out[i].Namespace != out[j].Namespace {
 			return out[i].Namespace < out[j].Namespace
 		}
-		return out[i].Pod < out[j].Pod
+		if out[i].Pod != out[j].Pod {
+			return out[i].Pod < out[j].Pod
+		}
+		return out[i].Cluster < out[j].Cluster
 	})
 	return out
 }
