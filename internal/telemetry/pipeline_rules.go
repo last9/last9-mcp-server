@@ -20,7 +20,7 @@ type aggregateSpec struct {
 }
 
 func oneArg(name string) aggregateSpec {
-	return aggregateSpec{0, 1, 0, fmt.Sprintf(`{"%s":["attributes['latency_ms']"]}`, name)}
+	return aggregateSpec{1, 1, 0, fmt.Sprintf(`{"%s":["attributes['latency_ms']"]}`, name)}
 }
 
 // aggregateFunctions mirrors the function set shared by the logs and traces
@@ -28,7 +28,7 @@ func oneArg(name string) aggregateSpec {
 var aggregateFunctions = map[string]aggregateSpec{
 	"$count":          {0, 1, 0, `{"$count":[]}`},
 	"$rate":           {0, 1, 0, `{"$rate":[]}`},
-	"$sum":            {0, 1, 0, `{"$sum":["attributes['bytes']"]}`},
+	"$sum":            {1, 1, 0, `{"$sum":["attributes['bytes']"]}`},
 	"$min":            oneArg("$min"),
 	"$max":            oneArg("$max"),
 	"$avg":            oneArg("$avg"),
@@ -54,10 +54,13 @@ var aggregateFunctionNames = func() string {
 
 var (
 	aggregateAliasPattern = regexp.MustCompile(`^[A-Za-z0-9_]*[A-Za-z_][A-Za-z0-9_]*$`)
+	mapFieldRefPattern    = regexp.MustCompile(`^(?:attributes|resources)\['[^'\\]+'\]$`)
 	percentileName        = regexp.MustCompile(`^\$p[0-9]+$`)
 	numericLiteral        = regexp.MustCompile(`^[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$`)
 	comparisonOperators   = map[string]struct{}{"$gt": {}, "$gte": {}, "$lt": {}, "$lte": {}}
 )
+
+func IsMapFieldRef(field string) bool { return mapFieldRefPattern.MatchString(field) }
 
 func isQuantile(name string) bool { return name == "$quantile" || name == "$quantile_exact" }
 
@@ -137,9 +140,12 @@ func AggregateFieldArg(name string, args []interface{}) (field string, index int
 	return field, spec.fieldArg, true
 }
 
-// DefaultQuantileExactField mirrors the engine's implicit operand when an earlier stage emits __result__.
-func DefaultQuantileExactField(args []interface{}, hasResult bool) []interface{} {
-	if !hasResult || len(args) != 1 {
+// DefaultResultOperand mirrors the engine's implicit operand: when an earlier
+// stage emits __result__, an aggregate whose required field is missing reads
+// it. $count and $rate are left alone because their field is optional.
+func DefaultResultOperand(name string, args []interface{}, hasResult bool) []interface{} {
+	spec, ok := aggregateFunctions[strings.TrimSuffix(name, "_over_time")]
+	if !hasResult || !ok || spec.minArgs <= spec.fieldArg || len(args) != spec.fieldArg {
 		return args
 	}
 	return append(append([]interface{}(nil), args...), "__result__")
@@ -156,11 +162,17 @@ func ValidateAggregateAlias(as interface{}, path string) *PipelineArgError {
 	return &PipelineArgError{path, fmt.Sprintf(`"as" at %s must be one plain name (letters, digits, underscore; at least one letter or underscore), e.g. "p99_latency"; got %q`, path, fmt.Sprint(as))}
 }
 
-func CheckNumericComparison(operator, field string, value interface{}, path string) *PipelineArgError {
-	if _, ok := comparisonOperators[operator]; !ok {
+type Comparison struct {
+	Operator, Field string
+	Value           interface{}
+	Path            string
+}
+
+func CheckNumericComparison(c Comparison) *PipelineArgError {
+	if _, ok := comparisonOperators[c.Operator]; !ok {
 		return nil
 	}
-	switch v := value.(type) {
+	switch v := c.Value.(type) {
 	case int, int32, int64, float32, float64:
 		return nil
 	case string:
@@ -168,9 +180,92 @@ func CheckNumericComparison(operator, field string, value interface{}, path stri
 			return nil
 		}
 	}
-	msg := fmt.Sprintf(`%[1]s at %[2]s compares numbers, so the value must be a number, e.g. {"%[1]s":["attributes['http.status_code']",500]}; got %[3]q`, operator, path, fmt.Sprint(value))
-	if field == "Timestamp" {
+	msg := fmt.Sprintf(`%[1]s at %[2]s compares numbers, so the value must be a number, e.g. {"%[1]s":["attributes['http.status_code']",500]}; got %[3]q`, c.Operator, c.Path, fmt.Sprint(c.Value))
+	if c.Field == "Timestamp" {
 		msg += "; to limit time, use start_time_iso/end_time_iso instead of a Timestamp filter"
 	}
-	return &PipelineArgError{path, msg}
+	return &PipelineArgError{c.Path, msg}
+}
+
+// CollectStageAliases stops at the closest aggregate because each aggregating
+// stage replaces the columns exposed by the engine.
+func CollectStageAliases(stages []map[string]interface{}, upto int) map[string]struct{} {
+	for i := upto - 1; i >= 0; i-- {
+		stage := stages[i]
+		if t, _ := stage["type"].(string); t != "aggregate" && t != "window_aggregate" {
+			continue
+		}
+		names := map[string]struct{}{}
+		add := func(v interface{}) {
+			if s, ok := v.(string); ok && aggregateAliasPattern.MatchString(s) {
+				names[s] = struct{}{}
+			}
+		}
+		add(stage["as"])
+		aggs, _ := stage["aggregates"].([]interface{})
+		for _, a := range aggs {
+			if m, ok := a.(map[string]interface{}); ok {
+				add(m["as"])
+			}
+		}
+		groupBy, _ := stage["groupby"].(map[string]interface{})
+		for _, alias := range groupBy {
+			add(alias)
+		}
+		return names
+	}
+	return nil
+}
+
+// CollectShadowedStageAliases returns output names from aggregate stages older
+// than the closest aggregate. Those columns are no longer exposed by the engine.
+func CollectShadowedStageAliases(stages []map[string]interface{}, upto int) map[string]struct{} {
+	shadowed := map[string]struct{}{}
+	foundClosest := false
+	for i := upto - 1; i >= 0; i-- {
+		stage := stages[i]
+		t, _ := stage["type"].(string)
+		if t != "aggregate" && t != "window_aggregate" {
+			continue
+		}
+		if !foundClosest {
+			foundClosest = true
+			continue
+		}
+		for name := range CollectStageAliases(stages, i+1) {
+			shadowed[name] = struct{}{}
+		}
+	}
+	for name := range CollectStageAliases(stages, upto) {
+		delete(shadowed, name)
+	}
+	return shadowed
+}
+
+// CollectAggregateOutputAliases returns function outputs from the closest aggregate stage.
+func CollectAggregateOutputAliases(stages []map[string]interface{}, upto int) map[string]struct{} {
+	for i := upto - 1; i >= 0; i-- {
+		stage := stages[i]
+		stageType, _ := stage["type"].(string)
+		if stageType != "aggregate" && stageType != "window_aggregate" {
+			continue
+		}
+		names := map[string]struct{}{}
+		add := func(v interface{}) {
+			if s, ok := v.(string); ok && aggregateAliasPattern.MatchString(s) {
+				names[s] = struct{}{}
+			}
+		}
+		if stageType == "window_aggregate" {
+			add(stage["as"])
+		}
+		aggregates, _ := stage["aggregates"].([]interface{})
+		for _, aggregate := range aggregates {
+			if item, ok := aggregate.(map[string]interface{}); ok {
+				add(item["as"])
+			}
+		}
+		return names
+	}
+	return nil
 }

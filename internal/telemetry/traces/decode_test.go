@@ -31,10 +31,10 @@ func TestGetTracesHandlerKeepsTraceFieldsVerbatim(t *testing.T) {
 	}
 	text := result.Content[0].(*mcp.TextContent).Text
 	for _, want := range []string{
-		`"Timestamp": 1761550000123456789`,
-		`"Duration": 12345678901234567`,
-		`"status": "success"`,
-		`"resultType": "traces"`,
+		`"Timestamp":1761550000123456789`,
+		`"Duration":12345678901234567`,
+		`"status":"success"`,
+		`"resultType":"traces"`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("result lacks %s:\n%s", want, text)
@@ -148,7 +148,7 @@ func TestGetTracesHandlerEmptyWindowKeepsGuidance(t *testing.T) {
 				t.Errorf("requests = %d, want %d", got, tc.requests)
 			}
 			text := result.Content[0].(*mcp.TextContent).Text
-			for _, want := range []string{`"result": []`, `"l9_guidance"`} {
+			for _, want := range []string{`"result":[]`, `"l9_guidance"`} {
 				if !strings.Contains(text, want) {
 					t.Errorf("result lacks %s:\n%s", want, text)
 				}

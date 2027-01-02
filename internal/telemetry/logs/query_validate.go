@@ -16,6 +16,10 @@ var namedCapturePattern = regexp.MustCompile(`\(\?P<([^>]+)>`)
 // validNamedCaptureName is the Go regexp named-group alphabet (no `$`, hyphens, etc.).
 var validNamedCaptureName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+var positionalRegexpLabel = regexp.MustCompile(`^\$[1-9][0-9]*$`)
+
+var quotedJSONParseKey = regexp.MustCompile("^`[A-Za-z0-9_@][A-Za-z0-9_.@/-]*`$")
+
 // Validation error categories for fail-closed log pipeline checks.
 // Stable strings — safe for metrics labels; never include customer payloads.
 const (
@@ -49,16 +53,16 @@ func newLogValidationError(category, path, message string) error {
 	}
 }
 
-// traceOnlyLogFields are span/trace fields that have no meaning as top-level
-// log filters. Accepting them silently produces zero results; rejecting them
-// surfaces the model error before the API call.
-// TraceId, SpanId, ParentSpanId are intentionally excluded — they are valid
-// log fields used for log↔trace correlation queries.
+// traceOnlyLogFields are span fields the logs API cannot filter on (zero rows,
+// or HTTP 400 for SpanId; span IDs are attributes['span_id']). TraceId is not
+// one: it is the log↔trace correlation column.
 var traceOnlyLogFields = map[string]struct{}{
-	"SpanKind":   {},
-	"StatusCode": {},
-	"Duration":   {},
-	"SpanName":   {},
+	"SpanKind":     {},
+	"StatusCode":   {},
+	"Duration":     {},
+	"SpanName":     {},
+	"SpanId":       {},
+	"ParentSpanId": {},
 }
 
 // validParserValues are the accepted values for the parse stage "parser" key.
@@ -127,7 +131,7 @@ func prepareLogJSONQuery(stages []map[string]interface{}, pathPrefix string) ([]
 			}
 		}
 	}
-	if err := validateQuantileNumericDataflow(sanitized, pathPrefix); err != nil {
+	if err := validateAggregateNumericDataflow(sanitized, pathPrefix); err != nil {
 		return nil, err
 	}
 
@@ -225,23 +229,33 @@ func validateLogJSONQuery(stages []map[string]interface{}, pathPrefix string) er
 			if err := validateGroupByForTraceFields(stage, stagePath); err != nil {
 				return err
 			}
+			hasResult = logStageEmitsResult(stage, stageType)
 		case "aggregate":
 			if err := validateAggregateStage(stage, stagePath, hasResult); err != nil {
 				return err
 			}
+			hasResult = logStageEmitsResult(stage, stageType)
 		case "filter":
 			if err := validateFilterStage(stage, stagePath); err != nil {
 				return err
 			}
 		}
-		hasResult = hasResult || logStageEmitsResult(stage, stageType)
 	}
 	return nil
 }
 
 func logStageEmitsResult(stage map[string]interface{}, stageType string) bool {
 	if stageType == "window_aggregate" {
-		return stage["as"] == "__result__"
+		if stage["as"] == "__result__" {
+			return true
+		}
+		groupBy, _ := stage["groupby"].(map[string]interface{})
+		for _, alias := range groupBy {
+			if alias == "__result__" {
+				return true
+			}
+		}
+		return false
 	}
 	if stageType != "aggregate" {
 		return false
@@ -262,11 +276,163 @@ func logStageEmitsResult(stage map[string]interface{}, stageType string) bool {
 	return false
 }
 
-func validateQuantileNumericDataflow(stages []map[string]interface{}, pathPrefix string) error {
-	if e := telemetry.CheckNumericGate(stages, pathPrefix); e != nil {
-		return newLogValidationError(LogValidationInvalidField, e.Path, e.Message)
+// String-backed fields become numeric-safe only after a canonical regex that
+// follows the last parse able to produce them. A groupby alias, __result__
+// included, takes its source's type, never that of a same-named built-in.
+func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefix string) error {
+	numericSafeFields := make(map[string]struct{})
+	groupedAliases := make(map[string]struct{})
+	stringBackedAliases := make(map[string]struct{})
+	builtInStringAliases := make(map[string]struct{})
+	aggregateOutputs := make(map[string]struct{})
+
+	for stageIndex, stage := range stages {
+		stagePath := fmt.Sprintf("%s[%d]", pathPrefix, stageIndex)
+		stageType, _ := stage["type"].(string)
+
+		switch stageType {
+		case "filter":
+			telemetry.CollectCanonicalNumericRegexFields(stage["query"], numericSafeFields)
+			continue
+		case "parse", "transform":
+			telemetry.InvalidateProducedFields(stage, numericSafeFields)
+			continue
+		}
+
+		checkFunction := func(function map[string]interface{}, functionPath string) error {
+			for name, raw := range function {
+				baseName := strings.TrimSuffix(name, "_over_time")
+				if baseName == "$count" || baseName == "$rate" || baseName == "$uniq" {
+					continue
+				}
+				rawArgs, _ := raw.([]interface{})
+				field, fieldIndex, ok := telemetry.AggregateFieldArg(name, rawArgs)
+				if !ok {
+					continue
+				}
+				fieldPath := fmt.Sprintf("%s.%s[%d]", functionPath, name, fieldIndex)
+				if _, isOutput := aggregateOutputs[field]; isOutput {
+					continue
+				}
+				if wrapped := wrappedLogFieldName(field); wrapped != "" {
+					if _, isOutput := aggregateOutputs[wrapped]; isOutput {
+						return newLogValidationError(LogValidationInvalidField, fieldPath, fmt.Sprintf("aggregate output %q must be referenced as %q, not %q", wrapped, wrapped, field))
+					}
+				}
+				_, isStringBackedAlias := stringBackedAliases[field]
+				_, isBuiltInStringAlias := builtInStringAliases[field]
+				_, isGrouped := groupedAliases[field]
+				if !isStringBackedAlias && (isGrouped || !isStringBackedLogField(field)) {
+					continue
+				}
+				if !telemetry.IsNumericGatedFunction(baseName) {
+					if !isGrouped && isBuiltInStringLogField(field) {
+						return newLogValidationError(LogValidationInvalidField, fieldPath, fmt.Sprintf("%s field %q at %s is a built-in string field and cannot be used by a numeric aggregate; use a numeric attribute or parsed numeric field instead", name, field, fieldPath))
+					}
+					if !isStringBackedAlias {
+						continue
+					}
+					return newLogValidationError(LogValidationInvalidField, fieldPath, fmt.Sprintf("%s field %q at %s is a string-backed groupby output and cannot be used by a numeric aggregate", name, field, fieldPath))
+				}
+				if isBuiltInStringAlias || (!isGrouped && isBuiltInStringLogField(field)) {
+					return newLogValidationError(
+						LogValidationInvalidField,
+						fieldPath,
+						fmt.Sprintf("%s field %q at %s is a built-in string field and cannot be aggregated as a quantile; use a numeric attribute or parsed numeric field instead", name, field, fieldPath),
+					)
+				}
+				if _, ok := numericSafeFields[field]; ok {
+					continue
+				}
+				return newLogValidationError(
+					LogValidationInvalidField,
+					fieldPath,
+					fmt.Sprintf(
+						"%s field %q at %s requires a preceding numeric $regex after the last parse that can produce it; use the canonical anchored numeric $regex shown: {\"$regex\":[%q,\"^[0-9]+(?:\\\\.[0-9]+)?$\"]}",
+						name, field, fieldPath, field,
+					),
+				)
+			}
+			return nil
+		}
+
+		switch stageType {
+		case "window_aggregate":
+			if function, ok := stage["function"].(map[string]interface{}); ok {
+				if err := checkFunction(function, stagePath+".function"); err != nil {
+					return err
+				}
+			}
+		case "aggregate":
+			aggregates, _ := stage["aggregates"].([]interface{})
+			for aggregateIndex, rawAggregate := range aggregates {
+				aggregate, ok := rawAggregate.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				function, ok := aggregate["function"].(map[string]interface{})
+				if !ok {
+					continue
+				}
+				functionPath := fmt.Sprintf("%s.aggregates[%d].function", stagePath, aggregateIndex)
+				if err := checkFunction(function, functionPath); err != nil {
+					return err
+				}
+			}
+		}
+
+		nextGroupedAliases := make(map[string]struct{})
+		nextStringBackedAliases := make(map[string]struct{})
+		nextBuiltInStringAliases := make(map[string]struct{})
+		nextNumericSafeFields := make(map[string]struct{})
+		groupBy, _ := stage["groupby"].(map[string]interface{})
+		for field, rawAlias := range groupBy {
+			alias, _ := rawAlias.(string)
+			nextGroupedAliases[alias] = struct{}{}
+			if _, isOutput := aggregateOutputs[field]; isOutput {
+				continue
+			}
+			_, isStringBackedAlias := stringBackedAliases[field]
+			_, isGrouped := groupedAliases[field]
+			if isStringBackedAlias || (!isGrouped && isStringBackedLogField(field)) {
+				nextStringBackedAliases[alias] = struct{}{}
+				_, isBuiltInStringAlias := builtInStringAliases[field]
+				if isBuiltInStringAlias || (!isGrouped && isBuiltInStringLogField(field)) {
+					nextBuiltInStringAliases[alias] = struct{}{}
+				}
+				if _, safe := numericSafeFields[field]; safe {
+					nextNumericSafeFields[alias] = struct{}{}
+				}
+			}
+		}
+		groupedAliases = nextGroupedAliases
+		stringBackedAliases = nextStringBackedAliases
+		builtInStringAliases = nextBuiltInStringAliases
+		numericSafeFields = nextNumericSafeFields
+		aggregateOutputs = telemetry.CollectAggregateOutputAliases(stages, stageIndex+1)
 	}
 	return nil
+}
+
+func wrappedLogFieldName(field string) string {
+	for _, prefix := range []string{"attributes['", "resources['"} {
+		if strings.HasPrefix(field, prefix) && strings.HasSuffix(field, "']") {
+			return strings.TrimSuffix(strings.TrimPrefix(field, prefix), "']")
+		}
+	}
+	return ""
+}
+
+func isStringBackedLogField(field string) bool {
+	return isBuiltInStringLogField(field) || strings.HasPrefix(field, "attributes['") || strings.HasPrefix(field, "resources['")
+}
+
+func isBuiltInStringLogField(field string) bool {
+	return field == "Body" || field == "ServiceName" || field == "SeverityText"
+}
+
+func attributeFieldRef(name string) string {
+	return fmt.Sprintf("attributes['%s']", name)
 }
 
 func validateParseStage(stage map[string]interface{}, stagePath string) error {
@@ -286,8 +452,22 @@ func validateParseStage(stage map[string]interface{}, stagePath string) error {
 		)
 	}
 
-	if labels, ok := stage["labels"].(map[string]interface{}); ok {
+	labels, hasLabels := stage["labels"].(map[string]interface{})
+	if hasLabels && parser != "regexp" {
 		for labelKey := range labels {
+			if parser == "json" {
+				if quotedJSONParseKey.MatchString(labelKey) {
+					continue
+				}
+				if strings.HasPrefix(labelKey, "@") && quotedJSONParseKey.MatchString("`"+labelKey+"`") {
+					return newLogValidationError(LogValidationInvalidField, stagePath+".labels."+labelKey,
+						fmt.Sprintf("JSON parse source key %q at %s starts with @; enclose the source key in backticks as %q", labelKey, stagePath+".labels", "`"+labelKey+"`"))
+				}
+				if strings.ContainsAny(labelKey, "-/") && quotedJSONParseKey.MatchString("`"+labelKey+"`") {
+					return newLogValidationError(LogValidationInvalidField, stagePath+".labels."+labelKey,
+						fmt.Sprintf("JSON parse source key %q at %s contains special characters; enclose the source key in backticks as %q", labelKey, stagePath+".labels", "`"+labelKey+"`"))
+				}
+			}
 			if !safeBodyKeyPattern.MatchString(labelKey) {
 				return newLogValidationError(
 					LogValidationInvalidField,
@@ -316,8 +496,54 @@ func validateParseStage(stage map[string]interface{}, stagePath string) error {
 		if err := validateRegexpNamedCaptures(pattern, stagePath+".pattern"); err != nil {
 			return err
 		}
+		if hasLabels {
+			return validateRegexpParseLabels(labels, pattern, stagePath+".labels")
+		}
 	}
 	return nil
+}
+
+// The regexp parser only accepts 1-based capture group numbers ("$1") as label
+// keys. Bare keys that merely repeat a named capture are allowed because the
+// sanitizer drops them.
+func validateRegexpParseLabels(labels map[string]interface{}, pattern, path string) error {
+	if isRedundantRegexpLabels(labels, pattern) {
+		return nil
+	}
+	keys := make([]string, 0, len(labels))
+	for key := range labels {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if !positionalRegexpLabel.MatchString(key) {
+			return newLogValidationError(
+				LogValidationInvalidField,
+				path+"."+key,
+				fmt.Sprintf(
+					"regexp parse labels key %q at %s must be a capture group number starting at $1 (e.g. \"$1\") — or omit labels: each (?P<name>…) capture is already available as attributes['name']; rename the capture group instead of aliasing it",
+					key, path,
+				),
+			)
+		}
+	}
+	return nil
+}
+
+func isRedundantRegexpLabels(labels map[string]interface{}, pattern string) bool {
+	if len(labels) == 0 {
+		return false
+	}
+	captures := map[string]struct{}{}
+	for _, m := range namedCapturePattern.FindAllStringSubmatch(pattern, -1) {
+		captures[m[1]] = struct{}{}
+	}
+	for key, alias := range labels {
+		if _, ok := captures[key]; !ok || alias != key {
+			return false
+		}
+	}
+	return true
 }
 
 func validateRegexpNamedCaptures(pattern, path string) error {
@@ -470,7 +696,7 @@ func walkFilterForTraceFields(node interface{}, path string) error {
 						path+"."+key,
 						fmt.Sprintf(
 							"log filter at %s references trace-only field %q — this field does not exist in logs and will match nothing; "+
-								"use SeverityText for severity, Body for message content, or call get_log_attributes to discover the correct log field",
+								"use SeverityText for severity, Body for message content, attributes['span_id'] for span IDs, or call get_log_attributes to discover the correct log field",
 							path+"."+key, fieldRef,
 						),
 					)
@@ -621,20 +847,20 @@ func validateAggregateStage(stage map[string]interface{}, stagePath string, hasR
 }
 
 func validateAggregateFunction(function map[string]interface{}, path string, hasResult bool) error {
-	validationFunction := function
-	if hasResult {
-		for name, rawArgs := range function {
-			if strings.TrimSuffix(name, "_over_time") != "$quantile_exact" {
-				continue
-			}
-			if args, ok := rawArgs.([]interface{}); ok {
-				validationFunction = make(map[string]interface{}, len(function))
-				for key, value := range function {
-					validationFunction[key] = value
-				}
-				validationFunction[name] = telemetry.DefaultQuantileExactField(args, true)
-			}
-			break
+	if err := telemetry.ValidateAggregateAliases(function); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	validationFunction := make(map[string]interface{}, len(function))
+	for name, rawArgs := range function {
+		canonical := name
+		if args, ok := rawArgs.([]interface{}); ok {
+			canonical = telemetry.CanonicalAggregateOperator(name, args)
+		}
+		validationFunction[canonical] = rawArgs
+	}
+	for name, rawArgs := range validationFunction {
+		if args, ok := rawArgs.([]interface{}); ok {
+			validationFunction[name] = telemetry.DefaultResultOperand(name, args, hasResult)
 		}
 	}
 	if e := telemetry.ValidateAggregateFunction(validationFunction, path); e != nil {

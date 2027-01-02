@@ -16,6 +16,11 @@ var numericGatedFunctions = map[string]struct{}{
 
 var parseNamedCapture = regexp.MustCompile(`\(\?P<([^>]+)>`)
 
+func IsNumericGatedFunction(name string) bool {
+	_, gated := numericGatedFunctions[name]
+	return gated
+}
+
 func IsStringBackedField(field string) bool {
 	return strings.HasPrefix(field, "attributes['") || strings.HasPrefix(field, "resources['")
 }
@@ -30,20 +35,9 @@ func CheckNumericGate(stages []map[string]interface{}, pathPrefix string) *Pipel
 		stagePath := fmt.Sprintf("%s[%d]", pathPrefix, i)
 		switch stageType, _ := stage["type"].(string); stageType {
 		case "filter", "where":
-			collectCanonicalNumericRegexFields(stage["query"], safe)
-		case "parse":
-			invalidateParsedFields(stage, safe)
-		case "transform":
-			transforms, _ := stage["transforms"].([]interface{})
-			for _, raw := range transforms {
-				entry, _ := raw.(map[string]interface{})
-				names, _ := entry["as"].([]interface{})
-				for _, name := range names {
-					if s, ok := name.(string); ok {
-						delete(safe, attributeFieldRef(s))
-					}
-				}
-			}
+			CollectCanonicalNumericRegexFields(stage["query"], safe)
+		case "parse", "transform":
+			InvalidateProducedFields(stage, safe)
 		case "window_aggregate":
 			if function, ok := stage["function"].(map[string]interface{}); ok {
 				if e := checkGatedFunction(function, stagePath+".function", safe); e != nil {
@@ -69,7 +63,7 @@ func CheckNumericGate(stages []map[string]interface{}, pathPrefix string) *Pipel
 
 func checkGatedFunction(function map[string]interface{}, functionPath string, safe map[string]struct{}) *PipelineArgError {
 	for name, raw := range function {
-		if _, gated := numericGatedFunctions[strings.TrimSuffix(name, "_over_time")]; !gated {
+		if !IsNumericGatedFunction(strings.TrimSuffix(name, "_over_time")) {
 			continue
 		}
 		args, _ := raw.([]interface{})
@@ -89,10 +83,24 @@ func checkGatedFunction(function map[string]interface{}, functionPath string, sa
 	return nil
 }
 
-// invalidateParsedFields drops numeric-safe state for fields a parse stage can
-// (re)produce: every attribute for label-less json/logfmt, else the declared
-// labels and regexp named captures.
-func invalidateParsedFields(stage map[string]interface{}, safe map[string]struct{}) {
+// InvalidateProducedFields drops numeric-safe state for fields a parse or
+// transform stage can (re)produce: every attribute for label-less json/logfmt,
+// else the declared labels, regexp named captures and transform outputs.
+func InvalidateProducedFields(stage map[string]interface{}, safe map[string]struct{}) {
+	if stageType, _ := stage["type"].(string); stageType == "transform" {
+		transforms, _ := stage["transforms"].([]interface{})
+		for _, raw := range transforms {
+			entry, _ := raw.(map[string]interface{})
+			names, _ := entry["as"].([]interface{})
+			for _, name := range names {
+				if s, ok := name.(string); ok {
+					delete(safe, attributeFieldRef(s))
+				}
+			}
+		}
+		return
+	}
+
 	parser, _ := stage["parser"].(string)
 	labels, labelsDeclared := stage["labels"].(map[string]interface{})
 
@@ -123,10 +131,10 @@ func attributeFieldRef(name string) string {
 	return fmt.Sprintf("attributes['%s']", name)
 }
 
-// collectCanonicalNumericRegexFields records only positive canonical regex
+// CollectCanonicalNumericRegexFields records only positive canonical regex
 // conditions that every matching row must satisfy. A regex beneath $or or $not
 // is not a numeric guard; nested $and conditions remain mandatory.
-func collectCanonicalNumericRegexFields(node interface{}, fields map[string]struct{}) {
+func CollectCanonicalNumericRegexFields(node interface{}, fields map[string]struct{}) {
 	switch typed := node.(type) {
 	case map[string]interface{}:
 		for operator, raw := range typed {
@@ -143,12 +151,12 @@ func collectCanonicalNumericRegexFields(node interface{}, fields map[string]stru
 				continue
 			}
 			if operator == "$and" {
-				collectCanonicalNumericRegexFields(raw, fields)
+				CollectCanonicalNumericRegexFields(raw, fields)
 			}
 		}
 	case []interface{}:
 		for _, item := range typed {
-			collectCanonicalNumericRegexFields(item, fields)
+			CollectCanonicalNumericRegexFields(item, fields)
 		}
 	}
 }

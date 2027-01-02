@@ -173,6 +173,28 @@ func TestSanitizeTraceJSONQuery_ValidPipelines(t *testing.T) {
 	}
 }
 
+func TestSanitizeTraceJSONQueryRejectsEventGroupby(t *testing.T) {
+	stages := []map[string]interface{}{
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{
+				map[string]interface{}{"function": map[string]interface{}{"$count": []interface{}{}}, "as": "count"},
+			},
+			"groupby": map[string]interface{}{"events['exception.type']": "exception_type"},
+		},
+	}
+
+	err := SanitizeTraceJSONQuery(stages)
+	if err == nil {
+		t.Fatal("expected event groupby to be rejected")
+	}
+	for _, want := range []string{"event fields cannot be aggregate groupby keys", "get_exceptions"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+}
+
 func TestSanitizeTraceJSONQuery_UnknownStageType(t *testing.T) {
 	err := SanitizeTraceJSONQuery([]map[string]interface{}{
 		{"type": "trace_filter"},
@@ -918,6 +940,49 @@ func TestSanitizeTraceJSONQuery_RewritesBrokenExistenceOperators(t *testing.T) {
 		}
 	})
 
+	t.Run("event $notnull rejects extra operands", func(t *testing.T) {
+		pipeline := []map[string]interface{}{
+			{"type": "filter", "query": map[string]interface{}{
+				"$notnull": []interface{}{"events['exception.type']", "extra"},
+			}},
+		}
+		err := SanitizeTraceJSONQuery(pipeline)
+		if err == nil || !strings.Contains(err.Error(), "$notnull requires exactly one string field") {
+			t.Fatalf("SanitizeTraceJSONQuery() error = %v, want event arity error", err)
+		}
+	})
+
+	t.Run("$notnull rejects a non-string operand", func(t *testing.T) {
+		pipeline := []map[string]interface{}{
+			{"type": "filter", "query": map[string]interface{}{
+				"$notnull": []interface{}{true},
+			}},
+		}
+		err := SanitizeTraceJSONQuery(pipeline)
+		if err == nil || !strings.Contains(err.Error(), "$notnull requires exactly one string field") {
+			t.Fatalf("SanitizeTraceJSONQuery() error = %v, want operand type error", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		operator string
+		args     []interface{}
+	}{
+		{name: "$notnull", operator: "$notnull", args: []interface{}{` `}},
+		{name: "$exists", operator: "$exists", args: []interface{}{``, true}},
+	} {
+		t.Run(tc.name+" rejects an empty field", func(t *testing.T) {
+			pipeline := []map[string]interface{}{
+				{"type": "filter", "query": map[string]interface{}{tc.operator: tc.args}},
+			}
+			err := SanitizeTraceJSONQuery(pipeline)
+			if err == nil || !strings.Contains(err.Error(), "requires a non-empty string field") {
+				t.Fatalf("SanitizeTraceJSONQuery() error = %v, want empty-field error", err)
+			}
+		})
+	}
+
 	t.Run("$exists alongside sibling $neq folds into $and", func(t *testing.T) {
 		stages := []map[string]interface{}{
 			{"type": "filter", "query": map[string]interface{}{
@@ -1051,6 +1116,312 @@ func TestSanitizeTraceJSONQuery_RewritesLegacyDotNotationFields(t *testing.T) {
 		} {
 			if got := normalizeTraceFilterField(field); got != field {
 				t.Errorf("normalizeTraceFilterField(%q) = %q, want unchanged", field, got)
+			}
+		}
+	})
+}
+
+func TestSanitizeTraceJSONQuery_GroupByNormalization(t *testing.T) {
+	t.Run("unwraps outer-quoted and raw ClickHouse map keys in aggregate groupby", func(t *testing.T) {
+		stages := []map[string]interface{}{
+			{
+				"type":  "filter",
+				"query": map[string]interface{}{"$regex": []interface{}{"attributes['latency_ms']", `^[0-9]+$`}},
+			},
+			{
+				"type": "aggregate",
+				"aggregates": []interface{}{
+					map[string]interface{}{
+						"function": map[string]interface{}{"$count": []interface{}{}},
+						"as":       "count",
+					},
+					map[string]interface{}{
+						"function": map[string]interface{}{"$quantile": []interface{}{0.95, `"attributes['latency_ms']"`}},
+						"as":       "p95",
+					},
+				},
+				"groupby": map[string]interface{}{
+					`"attributes['logs.result_format']"`:        "format",
+					`'attributes['http.status_code']'`:          "status",
+					"`resources['deployment.environment']`":     "env",
+					"ResourceAttributes['k8s.deployment.name']": "dep",
+					"SpanAttributes['mcp.tool.name']":           "tool",
+					"attributes.server.address":                 "dest",
+					"service.name":                              "service",
+				},
+			},
+		}
+
+		if err := SanitizeTraceJSONQuery(stages); err != nil {
+			t.Fatalf("SanitizeTraceJSONQuery returned error: %v", err)
+		}
+
+		wantGroupBy := map[string]interface{}{
+			"attributes['logs.result_format']":    "format",
+			"attributes['http.status_code']":      "status",
+			"resources['deployment.environment']": "env",
+			"resources['k8s.deployment.name']":    "dep",
+			"attributes['mcp.tool.name']":         "tool",
+			"attributes['server.address']":        "dest",
+			"ServiceName":                         "service",
+		}
+		if got := stages[1]["groupby"]; !reflect.DeepEqual(got, wantGroupBy) {
+			t.Fatalf("groupby mismatch:\n got: %#v\nwant: %#v", got, wantGroupBy)
+		}
+
+		aggregates := stages[1]["aggregates"].([]interface{})
+		qFn := aggregates[1].(map[string]interface{})["function"].(map[string]interface{})
+		if got := qFn["$quantile"].([]interface{})[1]; got != "attributes['latency_ms']" {
+			t.Fatalf("quantile field not unwrapped: got %#v", got)
+		}
+	})
+
+	t.Run("normalizes outer-quoted keys in window_aggregate groupby and function", func(t *testing.T) {
+		stages := []map[string]interface{}{
+			{
+				"type":     "window_aggregate",
+				"function": map[string]interface{}{"$avg": []interface{}{"SpanAttributes['db.duration_ms']"}},
+				"as":       "avg_ms",
+				"window":   []interface{}{"60", "minutes"},
+				"groupby": map[string]interface{}{
+					`"resources['service.version']"`: "ver",
+				},
+			},
+		}
+
+		if err := SanitizeTraceJSONQuery(stages); err != nil {
+			t.Fatalf("SanitizeTraceJSONQuery returned error: %v", err)
+		}
+
+		wantGroupBy := map[string]interface{}{"resources['service.version']": "ver"}
+		if got := stages[0]["groupby"]; !reflect.DeepEqual(got, wantGroupBy) {
+			t.Fatalf("window_aggregate groupby mismatch:\n got: %#v\nwant: %#v", got, wantGroupBy)
+		}
+		avgArgs := stages[0]["function"].(map[string]interface{})["$avg"].([]interface{})
+		if got := avgArgs[0]; got != "attributes['db.duration_ms']" {
+			t.Fatalf("window_aggregate function arg not normalized: got %#v", got)
+		}
+	})
+
+	t.Run("rejects invalid groupby shapes, syntax, events, and collisions", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			stage       map[string]interface{}
+			errContains string
+		}{
+			{
+				name: "non-object groupby on aggregate",
+				stage: map[string]interface{}{
+					"type":       "aggregate",
+					"aggregates": []interface{}{map[string]interface{}{"function": map[string]interface{}{"$count": []interface{}{}}, "as": "c"}},
+					"groupby":    []interface{}{"ServiceName"},
+				},
+				errContains: "must be an object",
+			},
+			{
+				name: "event groupby on window_aggregate",
+				stage: map[string]interface{}{
+					"type":     "window_aggregate",
+					"function": map[string]interface{}{"$count": []interface{}{}},
+					"as":       "c",
+					"window":   []interface{}{"5", "minutes"},
+					"groupby":  map[string]interface{}{`"events['exception.type']"`: "exc"},
+				},
+				errContains: "event fields cannot be aggregate groupby keys",
+			},
+			{
+				name: "double-quoted bracket syntax inside outer quotes",
+				stage: map[string]interface{}{
+					"type":       "aggregate",
+					"aggregates": []interface{}{map[string]interface{}{"function": map[string]interface{}{"$count": []interface{}{}}, "as": "c"}},
+					"groupby":    map[string]interface{}{`"attributes["http.status_code"]"`: "status"},
+				},
+				errContains: "single quotes",
+			},
+			{
+				name: "groupby collision after normalization",
+				stage: map[string]interface{}{
+					"type":       "aggregate",
+					"aggregates": []interface{}{map[string]interface{}{"function": map[string]interface{}{"$count": []interface{}{}}, "as": "c"}},
+					"groupby": map[string]interface{}{
+						"attributes['bash_argv0']":   "cmd1",
+						`"attributes['bash_argv0']"`: "cmd2",
+					},
+				},
+				errContains: "groupby collision",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				err := SanitizeTraceJSONQuery([]map[string]interface{}{tt.stage})
+				if err == nil {
+					t.Fatalf("expected error containing %q, got nil", tt.errContains)
+				}
+				if !strings.Contains(err.Error(), tt.errContains) {
+					t.Errorf("error %q does not contain %q", err, tt.errContains)
+				}
+			})
+		}
+	})
+
+	t.Run("classifies normalized groupby string fields and normalizes over_time operands", func(t *testing.T) {
+		for _, rawField := range []string{`"ServiceName"`, "service.name"} {
+			stages := []map[string]interface{}{
+				{
+					"type": "aggregate",
+					"aggregates": []interface{}{
+						map[string]interface{}{"function": map[string]interface{}{"$sum": []interface{}{"svc"}}, "as": "total"},
+					},
+					"groupby": map[string]interface{}{rawField: "svc"},
+				},
+			}
+			err := SanitizeTraceJSONQuery(stages)
+			if err == nil || !strings.Contains(err.Error(), "string-backed output") {
+				t.Fatalf("rawField=%q: expected string-backed output error, got %v", rawField, err)
+			}
+		}
+
+		windowStages := []map[string]interface{}{
+			{
+				"type":     "window_aggregate",
+				"function": map[string]interface{}{"$avg_over_time": []interface{}{"SpanAttributes['db.duration_ms']"}},
+				"as":       "avg_ms",
+				"window":   []interface{}{"60", "minutes"},
+			},
+		}
+		if err := SanitizeTraceJSONQuery(windowStages); err != nil {
+			t.Fatalf("SanitizeTraceJSONQuery returned error: %v", err)
+		}
+		avgArgs := windowStages[0]["function"].(map[string]interface{})["$avg_over_time"].([]interface{})
+		if avgArgs[0] != "attributes['db.duration_ms']" {
+			t.Fatalf("window_aggregate $avg_over_time arg not normalized: got %#v", avgArgs[0])
+		}
+	})
+}
+
+func TestSanitizeTraceExpandsInAndNin(t *testing.T) {
+	const (
+		upperTraceA = "0123456789ABCDEF0123456789ABCDEF"
+		upperTraceB = "FEDCBA9876543210FEDCBA9876543210"
+	)
+
+	t.Run("multi-value $in expands to $or of $eq and normalizes OTel IDs", func(t *testing.T) {
+		stages := []map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$in": []interface{}{"TraceId", []interface{}{upperTraceA, upperTraceB}},
+			},
+		}}
+		if err := SanitizeTraceJSONQuery(stages); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		query := stages[0]["query"].(map[string]interface{})
+		branches, ok := query["$or"].([]interface{})
+		if !ok || len(branches) != 2 {
+			t.Fatalf("expected 2-branch $or, got %#v", query)
+		}
+		for i, wantID := range []string{strings.ToLower(upperTraceA), strings.ToLower(upperTraceB)} {
+			eq := branches[i].(map[string]interface{})["$eq"].([]interface{})
+			if eq[0] != "TraceId" || eq[1] != wantID {
+				t.Fatalf("branch %d = %#v, want [TraceId %s]", i, eq, wantID)
+			}
+		}
+	})
+
+	t.Run("multi-value $nin coerces scalars and preserves sibling conditions", func(t *testing.T) {
+		stages := []map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$nin": []interface{}{"attributes['http.status_code']", []interface{}{404, 400}},
+				"$eq":  []interface{}{"ServiceName", "api"},
+			},
+		}}
+		if err := SanitizeTraceJSONQuery(stages); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		andList, ok := stages[0]["query"].(map[string]interface{})["$and"].([]interface{})
+		if !ok || len(andList) != 2 {
+			t.Fatalf("expected 2 entries in $and preserving sibling, got %#v", stages[0]["query"])
+		}
+	})
+
+	t.Run("SanitizeTraceFilterConditions expands $nin and single-value $in and catches invalid field syntax", func(t *testing.T) {
+		got, err := SanitizeTraceFilterConditions([]map[string]interface{}{
+			{"$nin": []interface{}{"SpanKind", []interface{}{"SPAN_KIND_INTERNAL", "SPAN_KIND_CLIENT"}}},
+			{"$in": []interface{}{"ServiceName", []interface{}{"api"}}},
+		}, "filters")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != 3 {
+			t.Fatalf("expected 3 flattened conditions ($nin->2 $neq + $in->1 $eq), got %#v", got)
+		}
+
+		err = SanitizeTraceJSONQuery([]map[string]interface{}{{
+			"type":  "filter",
+			"query": map[string]interface{}{"$in": []interface{}{`attributes["bad"]`, []interface{}{"x", "y"}}},
+		}})
+		if err == nil || !strings.Contains(err.Error(), "single quotes") {
+			t.Fatalf("expected single-quotes syntax error after expansion, got %v", err)
+		}
+	})
+
+	// A lone $in/$nin is rewritten in place. Go may or may not visit a key
+	// inserted mid-range; a presized map (as decoders may build) makes that
+	// visible, so repeat enough times for a revisit to surface.
+	t.Run("SanitizeTraceFilterConditions expands a lone $in or $nin deterministically", func(t *testing.T) {
+		for i := 0; i < 500; i++ {
+			for _, op := range []struct {
+				name   string
+				values []interface{}
+			}{
+				{"$in", []interface{}{"GET"}},
+				{"$nin", []interface{}{"GET"}},
+				{"$nin", []interface{}{"GET", "POST"}},
+			} {
+				condition := make(map[string]interface{}, 64)
+				condition[op.name] = []interface{}{"attributes['http.method']", op.values}
+				if _, err := SanitizeTraceFilterConditions([]map[string]interface{}{condition}, "filters"); err != nil {
+					t.Fatalf("iteration %d: unexpected error for %s %v: %v", i, op.name, op.values, err)
+				}
+			}
+		}
+	})
+
+	t.Run("SanitizeTraceFilterConditions rejects multi-value $in with filters-array guidance", func(t *testing.T) {
+		for _, condition := range []map[string]interface{}{
+			{"$in": []interface{}{"ServiceName", []interface{}{"api", "web"}}},
+			{"$and": []interface{}{
+				map[string]interface{}{"$in": []interface{}{"ServiceName", []interface{}{"api", "web"}}},
+			}},
+		} {
+			_, err := SanitizeTraceFilterConditions([]map[string]interface{}{condition}, "filters")
+			if err == nil {
+				t.Fatalf("expected error for %#v", condition)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "$in") || !strings.Contains(msg, "exactly one value") || strings.Contains(msg, `"$or" logical operator`) {
+				t.Fatalf("expected $in single-value guidance for %#v, got %v", condition, err)
+			}
+		}
+	})
+
+	t.Run("rejects empty, over-50, non-array, and non-scalar $in values", func(t *testing.T) {
+		many := make([]interface{}, 51)
+		for i := range many {
+			many[i] = "x"
+		}
+		for _, query := range []map[string]interface{}{
+			{"$in": []interface{}{"ServiceName", []interface{}{}}},
+			{"$in": []interface{}{"ServiceName", many}},
+			{"$in": []interface{}{"ServiceName", "api"}},
+			{"$nin": []interface{}{"ServiceName", []interface{}{map[string]interface{}{"k": "v"}}}},
+			{"$in": []interface{}{"ServiceName", []interface{}{nil}}},
+		} {
+			err := SanitizeTraceJSONQuery([]map[string]interface{}{{"type": "filter", "query": query}})
+			if err == nil || !strings.Contains(err.Error(), "1 to 50 scalar values") {
+				t.Fatalf("expected 1 to 50 scalar values error for %#v, got %v", query, err)
 			}
 		}
 	})

@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	deviationResultCap             = 10
+	// DeviationResultCap bounds max_services and max_operations for every deviation caller.
+	DeviationResultCap             = 10
 	deviationQueryStep             = time.Minute
 	operationCorrelationDisclaimer = "Correlated operation movement is supporting evidence only; it does not establish contribution, attribution, cause, or root cause."
 	operationApdexDisclaimer       = "Request-weighted operation deltas explain only the reported coverage; unexplained_delta includes unreported operations and metric-population differences and is not causal attribution."
@@ -105,7 +106,7 @@ type aggregateWindowSummary struct {
 
 func defaultDeviationHandlerDeps() deviationHandlerDeps {
 	return deviationHandlerDeps{
-		now:                func() time.Time { return time.Now().UTC() },
+		now:                func() time.Time { return utils.Now().UTC() },
 		queryStep:          deviationQueryStep,
 		resolveDatasource:  resolveDatasourceCfg,
 		runnerFactory:      newHTTPDeviationQueryRunner,
@@ -227,6 +228,9 @@ func runAPMServiceDeviations(ctx context.Context, client *http.Client, baseCfg m
 		}
 	}
 	result.RecommendedFollowups = recommendedDeviationFollowups(result, args)
+	if result.Outcome == "stable" && result.Windows.BaselineMode == "previous_period" {
+		result.Warnings = append(result.Warnings, "The baseline is the immediately preceding window. It may include the incident. Stability across these windows does not establish a return to pre-incident levels.")
+	}
 	result.Warnings = uniqueSorted(result.Warnings)
 	result.PartialErrors = sortedPartialErrors(result.PartialErrors)
 	if len(result.PartialErrors) > 0 {
@@ -235,7 +239,7 @@ func runAPMServiceDeviations(ctx context.Context, client *http.Client, baseCfg m
 	if hasRejectedDeviationErrors(result.PartialErrors) {
 		result.Warnings = uniqueSorted(append(result.Warnings, "The datasource rejected or timed out on some queries; the unnarrowed scope may be too large. Narrow with env or service_name and retry."))
 	}
-	builder := deeplink.NewBuilder(queryCfg.OrgSlug, queryCfg.ClusterID)
+	builder := deeplink.NewBuilderForConfig(queryCfg)
 	result.DashboardURL = builder.BuildAPMServiceLink(
 		windows.RequestedCurrentStart.UnixMilli(), windows.RequestedCurrentEnd.UnixMilli(), args.ServiceName, deeplink.APMCatalogEnvExact(args.Env), "",
 	)
@@ -244,10 +248,10 @@ func runAPMServiceDeviations(ctx context.Context, client *http.Client, baseCfg m
 
 func deviationLimit(name string, value int) (int, error) {
 	if value == 0 {
-		return deviationResultCap, nil
+		return DeviationResultCap, nil
 	}
-	if value < 1 || value > deviationResultCap {
-		return 0, fmt.Errorf("%s must be between 1 and %d", name, deviationResultCap)
+	if value < 1 || value > DeviationResultCap {
+		return 0, fmt.Errorf("%s must be between 1 and %d", name, DeviationResultCap)
 	}
 	return value, nil
 }
@@ -277,6 +281,7 @@ func buildDeviationResult(args DeviationArgs, cfg models.Config, windows Deviati
 
 	current := aggregateMap(execution.Current.Records)
 	baseline := aggregateMap(execution.Baseline.Records)
+	exclusions := indexDeviationExclusions(execution.Errors)
 	keys := unionAggregateKeys(current, baseline)
 	expectedCurrent := bucketCapacity(effectiveCurrentWindow(windows), windows.QueryStep)
 	expectedBaseline := bucketCapacity(effectiveBaselineWindow(windows), windows.QueryStep)
@@ -287,8 +292,8 @@ func buildDeviationResult(args DeviationArgs, cfg models.Config, windows Deviati
 		if !hasCurrent {
 			identity = baselineRecord
 		}
-		currentExclusions := exclusionsFor(execution.Errors, "current", identity)
-		baselineExclusions := exclusionsFor(execution.Errors, "baseline", identity)
+		currentExclusions := exclusions.forIdentity("current", identity)
+		baselineExclusions := exclusions.forIdentity("baseline", identity)
 		currentSummary := summaryFromAggregate(currentRecord, hasCurrent, expectedCurrent, windows.QueryStep, currentExclusions)
 		baselineSummary := summaryFromAggregate(baselineRecord, hasBaseline, expectedBaseline, windows.QueryStep, baselineExclusions)
 
@@ -593,16 +598,41 @@ func shouldQueryOperations(result apmDeviationResult) bool {
 }
 
 func correlateOperations(serviceResult apmDeviationResult, execution deviationQueryExecution, windows DeviationWindows, limit int) []operationCorrelation {
-	current := aggregateMap(execution.Current.Records)
-	baseline := aggregateMap(execution.Baseline.Records)
-	expectedCurrent := bucketCapacity(effectiveCurrentWindow(windows), windows.QueryStep)
-	expectedBaseline := bucketCapacity(effectiveBaselineWindow(windows), windows.QueryStep)
-	regressedSignals := make(map[string]struct{})
+	type signalKey struct {
+		serviceName string
+		env         string
+		signal      string
+	}
+	type serviceIdentityKey struct {
+		serviceName string
+		env         string
+	}
+
+	regressedSignals := make(map[signalKey]struct{})
 	for _, board := range []SignalLeaderboard{serviceResult.Leaderboards.Reliability, serviceResult.Leaderboards.Experience, serviceResult.Leaderboards.SustainedLatency} {
 		for _, entry := range board.Regressions {
-			regressedSignals[entry.ServiceName+"\x00"+entry.Env+"\x00"+entry.Comparison.Definition.Name] = struct{}{}
+			regressedSignals[signalKey{serviceName: entry.ServiceName, env: entry.Env, signal: entry.Comparison.Definition.Name}] = struct{}{}
 		}
 	}
+	if len(regressedSignals) == 0 {
+		return []operationCorrelation{}
+	}
+
+	serviceRequestTotals := make(map[serviceIdentityKey]float64, len(serviceResult.Services))
+	for _, service := range serviceResult.Services {
+		key := serviceIdentityKey{serviceName: service.ServiceName, env: service.Env}
+		for _, signal := range service.Signals {
+			if signal.Definition.Name == "request_rpm" && signal.Current.RequestTotal > 0 {
+				serviceRequestTotals[key] = signal.Current.RequestTotal
+			}
+		}
+	}
+
+	current := aggregateMap(execution.Current.Records)
+	baseline := aggregateMap(execution.Baseline.Records)
+	exclusions := indexDeviationExclusions(execution.Errors)
+	expectedCurrent := bucketCapacity(effectiveCurrentWindow(windows), windows.QueryStep)
+	expectedBaseline := bucketCapacity(effectiveBaselineWindow(windows), windows.QueryStep)
 	result := make([]operationCorrelation, 0)
 	for _, key := range unionAggregateKeys(current, baseline) {
 		cur, curOK := current[key]
@@ -610,25 +640,18 @@ func correlateOperations(serviceResult apmDeviationResult, execution deviationQu
 		if !curOK || !baseOK || cur.SpanName == "" {
 			continue
 		}
-		curSummary := summaryFromAggregate(cur, true, expectedCurrent, windows.QueryStep, exclusionsFor(execution.Errors, "current", cur))
-		baseSummary := summaryFromAggregate(base, true, expectedBaseline, windows.QueryStep, exclusionsFor(execution.Errors, "baseline", base))
+		curSummary := summaryFromAggregate(cur, true, expectedCurrent, windows.QueryStep, exclusions.forIdentity("current", cur))
+		baseSummary := summaryFromAggregate(base, true, expectedBaseline, windows.QueryStep, exclusions.forIdentity("baseline", base))
 		for _, comparison := range compareAggregateSignals(curSummary, baseSummary) {
 			if comparison.Classification != "regression" {
 				continue
 			}
-			if _, wanted := regressedSignals[cur.ServiceName+"\x00"+cur.Env+"\x00"+comparison.Definition.Name]; !wanted {
+			if _, wanted := regressedSignals[signalKey{serviceName: cur.ServiceName, env: cur.Env, signal: comparison.Definition.Name}]; !wanted {
 				continue
 			}
 			share := 0.0
-			for _, service := range serviceResult.Services {
-				if service.ServiceName != cur.ServiceName || service.Env != cur.Env {
-					continue
-				}
-				for _, signal := range service.Signals {
-					if signal.Definition.Name == "request_rpm" && signal.Current.RequestTotal > 0 {
-						share = curSummary.RequestTotal / signal.Current.RequestTotal
-					}
-				}
+			if total := serviceRequestTotals[serviceIdentityKey{serviceName: cur.ServiceName, env: cur.Env}]; total > 0 {
+				share = curSummary.RequestTotal / total
 			}
 			result = append(result, operationCorrelation{ServiceName: cur.ServiceName, Env: cur.Env, Operation: cur.SpanName, Signal: comparison.Definition.Name, Comparison: comparison, RequestShare: share, Interpretation: operationCorrelationDisclaimer})
 		}
@@ -676,6 +699,7 @@ func reconcileOperationApdex(serviceResult apmDeviationResult, execution deviati
 
 	current := aggregateMap(execution.Current.Records)
 	baseline := aggregateMap(execution.Baseline.Records)
+	exclusions := indexDeviationExclusions(execution.Errors)
 	expectedCurrent := bucketCapacity(effectiveCurrentWindow(windows), windows.QueryStep)
 	expectedBaseline := bucketCapacity(effectiveBaselineWindow(windows), windows.QueryStep)
 	reconciliations := make(map[string]*operationApdexReconciliation)
@@ -690,8 +714,8 @@ func reconcileOperationApdex(serviceResult apmDeviationResult, execution deviati
 		if !ok {
 			continue
 		}
-		curSummary := summaryFromAggregate(cur, true, expectedCurrent, windows.QueryStep, exclusionsFor(execution.Errors, "current", cur))
-		baseSummary := summaryFromAggregate(base, true, expectedBaseline, windows.QueryStep, exclusionsFor(execution.Errors, "baseline", base))
+		curSummary := summaryFromAggregate(cur, true, expectedCurrent, windows.QueryStep, exclusions.forIdentity("current", cur))
+		baseSummary := summaryFromAggregate(base, true, expectedBaseline, windows.QueryStep, exclusions.forIdentity("baseline", base))
 		if curSummary.Apdex == nil || baseSummary.Apdex == nil || curSummary.ApdexRequestTotal <= 0 || baseSummary.ApdexRequestTotal <= 0 {
 			continue
 		}
@@ -764,7 +788,7 @@ func recommendedDeviationFollowups(result apmDeviationResult, args DeviationArgs
 		base["env"] = identity.Env
 		maxOperations := args.MaxOperations
 		if maxOperations == 0 {
-			maxOperations = deviationResultCap
+			maxOperations = DeviationResultCap
 		}
 		base["max_operations"] = fmt.Sprintf("%d", maxOperations)
 		return []deviationFollowup{{Tool: "get_apm_service_deviations", Reason: "Continue from the leading fleet deviation into a bounded service and operation comparison.", Arguments: base}}
@@ -854,6 +878,52 @@ func sortedPartialErrors(errors []deviationPartialError) []deviationPartialError
 		return left < right
 	})
 	return errors
+}
+
+type deviationExclusionKey struct {
+	window      string
+	serviceName string
+	env         string
+	spanName    string
+}
+
+type deviationExclusionIndex map[deviationExclusionKey]map[deviationField]int
+
+func indexDeviationExclusions(errors []deviationQueryError) deviationExclusionIndex {
+	var index deviationExclusionIndex
+	for _, item := range errors {
+		if item.Kind == "query_failed" || item.ServiceName == "" {
+			continue
+		}
+		if index == nil {
+			index = make(deviationExclusionIndex)
+		}
+		key := deviationExclusionKey{
+			window:      item.Window,
+			serviceName: item.ServiceName,
+			env:         item.Env,
+			spanName:    item.SpanName,
+		}
+		fields := index[key]
+		if fields == nil {
+			fields = make(map[deviationField]int)
+			index[key] = fields
+		}
+		fields[deviationField(item.Field)]++
+	}
+	return index
+}
+
+func (idx deviationExclusionIndex) forIdentity(window string, identity deviationAggregate) map[deviationField]int {
+	if len(idx) == 0 {
+		return nil
+	}
+	return idx[deviationExclusionKey{
+		window:      window,
+		serviceName: identity.ServiceName,
+		env:         identity.Env,
+		spanName:    identity.SpanName,
+	}]
 }
 
 func exclusionsFor(errors []deviationQueryError, window string, identity deviationAggregate) map[deviationField]int {

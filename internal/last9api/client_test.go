@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -123,6 +124,43 @@ func TestDo_RegionHeaderAndQuery(t *testing.T) {
 	}
 }
 
+func TestDoResponse_DeadlineHeaderIsCapped(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("X-Last9-Deadline-Ms")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	resp, err := NewClient(srv.Client(), testCfg(srv.URL)).DoResponse(
+		ctx, "test op", Request{Method: http.MethodGet, Path: "/a"}, WithDeadlineHeader(55*time.Second))
+	if err != nil {
+		t.Fatalf("DoResponse: %v", err)
+	}
+	resp.Body.Close()
+	deadlineMs, err := strconv.ParseInt(got, 10, 64)
+	if err != nil {
+		t.Fatalf("deadline header = %q: %v", got, err)
+	}
+	if deadlineMs > 55_000 || deadlineMs < 54_000 {
+		t.Fatalf("deadline header = %dms, want capped near 55000ms", deadlineMs)
+	}
+}
+
+func TestDoResponse_TransportErrorPrefix(t *testing.T) {
+	c := NewClient(&http.Client{Transport: rtFunc(func(*http.Request) (*http.Response, error) {
+		return nil, io.EOF
+	})}, testCfg("https://example.com"))
+
+	_, err := c.DoResponse(context.Background(), "logs query", Request{Method: http.MethodPost, Path: "/a"},
+		WithTransportErrorPrefix("HTTP request failed"))
+	if err == nil || !strings.HasPrefix(err.Error(), "HTTP request failed: Post ") || !strings.HasSuffix(err.Error(), ": EOF") {
+		t.Fatalf("error = %v, want legacy transport error", err)
+	}
+}
+
 func TestDo_MissingTokenFailsBeforeRequest(t *testing.T) {
 	var called bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -202,6 +240,31 @@ func TestDo_MaxResponseBytes(t *testing.T) {
 	}
 }
 
+type repeatByteReader struct{ b byte }
+
+func (r repeatByteReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r.b
+	}
+	return len(p), nil
+}
+
+func TestDo_DefaultMaxResponseBytes(t *testing.T) {
+	hc := &http.Client{Transport: rtFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(io.LimitReader(repeatByteReader{'a'}, utils.DefaultMaxResponseBytes+1)),
+		}, nil
+	})}
+	c := NewClient(hc, testCfg("http://unused.invalid"))
+	var out json.RawMessage
+	err := c.Do(context.Background(), "test op", Request{Method: http.MethodGet, Path: "/a"}, &out)
+	var tooLarge *ResponseTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.MaxBytes != utils.DefaultMaxResponseBytes {
+		t.Fatalf("want *ResponseTooLargeError with MaxBytes %d, got %#v", utils.DefaultMaxResponseBytes, err)
+	}
+}
+
 func TestDo_MapsNon2xxToUpstreamError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -252,6 +315,41 @@ func TestDo_GarbageSuccessBodyIsDecodeError(t *testing.T) {
 	err := c.Do(context.Background(), "op", Request{Method: http.MethodGet, Path: "/x"}, &out)
 	if err == nil || !strings.Contains(err.Error(), "decode response") {
 		t.Fatalf("want decode error, got %v", err)
+	}
+}
+
+func TestDo_RequiredBodyRejectsEmptyAndTrailingData(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		wantErr string
+	}{
+		{"valid", http.StatusOK, `{"a":"x"}` + "\n", ""},
+		{"empty_200", http.StatusOK, "", "empty response body"},
+		{"empty_204", http.StatusNoContent, "", "empty response body"},
+		{"trailing_garbage", http.StatusOK, `{"a":"x"}broken`, "decode response"},
+		{"second_value", http.StatusOK, `{"a":"x"}{"a":"y"}`, "decode response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c := NewClient(srv.Client(), testCfg(srv.URL))
+			var out struct{ A string }
+			err := c.Do(context.Background(), "op", Request{Method: http.MethodGet, Path: "/x"}, &out, WithRequiredBody())
+			if tc.wantErr == "" {
+				if err != nil || out.A != "x" {
+					t.Fatalf("want decoded body, got out=%+v err=%v", out, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("want error containing %q, got %v", tc.wantErr, err)
+			}
+		})
 	}
 }
 
@@ -326,5 +424,27 @@ func TestDo_ReadFaultIsNotUnknownWriteOutcome(t *testing.T) {
 	var unknown *utils.WriteOutcomeUnknownError
 	if err == nil || errors.As(err, &unknown) {
 		t.Fatalf("want a plain error for a failed read, got %v", err)
+	}
+}
+
+func TestDo_BodyCutOffIsResponseReadError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte(`{"ok":`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.Client(), testCfg(srv.URL))
+
+	for name, out := range map[string]any{"decoded": &struct{}{}, "relayed": &[]byte{}, "discarded": nil} {
+		t.Run(name, func(t *testing.T) {
+			err := c.Do(context.Background(), "test op", Request{Method: http.MethodGet, Path: "/a"}, out)
+			var readErr *ResponseReadError
+			if !errors.As(err, &readErr) || !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("want a *ResponseReadError wrapping the read failure, got %#v", err)
+			}
+			if got, want := err.Error(), "test op: read response: unexpected EOF"; got != want {
+				t.Errorf("message = %q, want %q", got, want)
+			}
+		})
 	}
 }

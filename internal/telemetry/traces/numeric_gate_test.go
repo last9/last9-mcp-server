@@ -82,7 +82,7 @@ func TestSanitizeTraceJSONQuery_PercentileOnStringFieldNeedsNumericGate(t *testi
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := SanitizeTraceJSONQuery(tc.stages)
-			requireTraceInvalidField(t, err, tc.path, "requires a preceding numeric $regex")
+			requireTraceInvalidField(t, err, fieldError{tc.path, "requires a preceding numeric $regex"})
 		})
 	}
 }
