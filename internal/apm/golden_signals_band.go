@@ -98,7 +98,7 @@ func fetchPromRangeByEnd(ctx context.Context, client *http.Client, cfg models.Co
 	if httpResp.StatusCode != http.StatusOK {
 		return nil, promErr(httpResp, r.op)
 	}
-	var parsed apiPromRangeResp
+	var parsed []PromRangeResponse
 	if err := json.NewDecoder(httpResp.Body).Decode(&parsed); err != nil {
 		return nil, fmt.Errorf("failed to decode %s: %w", r.op, err)
 	}
