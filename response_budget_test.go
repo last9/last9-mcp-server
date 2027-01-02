@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -287,5 +288,34 @@ func TestResponseBudgetBoundsNestedJSONValidly(t *testing.T) {
 				t.Fatalf("items_returned = %v, want present=%v", decoded.Truncation.ItemsReturned, tc.wantItems)
 			}
 		})
+	}
+}
+func TestResponseBudgetKeepsTrailingContextBlock(t *testing.T) {
+	const budget = 2000
+	values := make([]string, 300)
+	for i := range values {
+		values[i] = fmt.Sprintf("service-%03d", i)
+	}
+	valuesJSON, _ := json.Marshal(values)
+	note := "No values in the requested window; retried over the last 4 days."
+	handler := withResponseBudget("prometheus_label_values", budget, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{
+			&mcp.TextContent{Text: string(valuesJSON)},
+			&mcp.TextContent{Text: note},
+		}}, nil, nil
+	})
+	res, _, err := handler(context.Background(), nil, struct{}{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := textBytes(res.Content); got > budget {
+		t.Fatalf("got %d bytes > budget %d", got, budget)
+	}
+	if len(res.Content) != 2 || res.Content[1].(*mcp.TextContent).Text != note {
+		t.Fatalf("trailing note dropped or changed: %#v", res.Content)
+	}
+	var bounded map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &bounded); err != nil || bounded[truncationKey] == nil {
+		t.Fatalf("values block is not a truncated JSON envelope: %v", err)
 	}
 }

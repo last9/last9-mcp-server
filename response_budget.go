@@ -79,7 +79,37 @@ func textBytes(content []mcp.Content) int {
 	return total
 }
 
+// Smaller blocks often carry context for the bulk (the window a retry used),
+// so when they fit in half the budget they stay whole and only the largest
+// block is bounded.
 func enforceContentBudget(content []mcp.Content, maxBytes int, toolName string) []mcp.Content {
+	largest := largestTextBlock(content)
+	if largest < 0 {
+		return content
+	}
+	bulk := content[largest].(*mcp.TextContent)
+	others := textBytes(content) - len(bulk.Text)
+	if others > maxBytes/2 {
+		return enforceContentBudgetInOrder(content, maxBytes, toolName)
+	}
+	updated := append([]mcp.Content(nil), content...)
+	copyTC := *bulk
+	copyTC.Text = enforceTextBudget(bulk.Text, textBudget{toolName: toolName, originalBytes: len(bulk.Text), maxBytes: maxBytes - others})
+	updated[largest] = &copyTC
+	return updated
+}
+
+func largestTextBlock(content []mcp.Content) int {
+	best := -1
+	for i, item := range content {
+		if tc, ok := item.(*mcp.TextContent); ok && (best < 0 || len(tc.Text) > len(content[best].(*mcp.TextContent).Text)) {
+			best = i
+		}
+	}
+	return best
+}
+
+func enforceContentBudgetInOrder(content []mcp.Content, maxBytes int, toolName string) []mcp.Content {
 	updated := make([]mcp.Content, 0, len(content))
 	remaining := maxBytes
 	for _, item := range content {
