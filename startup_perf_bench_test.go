@@ -100,7 +100,7 @@ func BenchmarkReadMetricChartResource(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	registerMetricChart(srv)
+	registerMCPApps(srv, nil)
 	srv.Server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			return next(ctx, method, req)

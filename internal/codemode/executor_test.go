@@ -594,6 +594,7 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 		started.Add(2)
 		parallelReg := NewRegistry([]ToolEntry{
 			{Name: "failed_read", Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+				started.Wait()
 				return errResult("expected failure"), nil
 			}},
 			{Name: "sibling_read", Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
@@ -610,7 +611,6 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 			{tool: "sibling_read", args: {}},
 			{tool: "sibling_read", args: {}},
 		]);`)
-		started.Wait()
 		if err == nil || !strings.Contains(err.Error(), "expected failure") {
 			t.Fatalf("parallel failure error = %v", err)
 		}
