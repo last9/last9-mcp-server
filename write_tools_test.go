@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,10 +21,21 @@ import (
 )
 
 // writeToolFixture is what one write tool needs to reach its write request: valid
-// arguments, and canned answers (by path) to the GETs it makes first.
+// arguments, and canned answers to the reads it makes first, keyed by path for GETs and
+// by "METHOD path" for reads sent with another method (POST lookups).
 type writeToolFixture struct {
 	args  string
 	reads map[string]string
+}
+
+// read returns the canned answer for r, and whether r is a read rather than the write.
+func (f writeToolFixture) read(r *http.Request) (body string, known, isRead bool) {
+	key := r.URL.Path
+	if r.Method != http.MethodGet {
+		key = r.Method + " " + key
+	}
+	body, known = f.reads[key]
+	return body, known, known || r.Method == http.MethodGet
 }
 
 const testDashboard = `{"name":"Checkout","panels":[{"name":"p","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"stat"},"queries":[{"name":"A","type":"range","expr":"1","telemetry":"metrics","query_type":"promql","legend":{"type":"auto","value":""}}]}]}`
@@ -59,9 +71,13 @@ var writeToolFixtures = map[string]writeToolFixture{
 	"delete_alert":     {args: `{"entity_id":"entity-1","id":"rule-1"}`, reads: ruleOwnedByEntity},
 	"mute_alert_group": {args: `{"entity_id":"entity-1","until":1900000000}`},
 	"create_kpi":       {args: `{"entity_id":"entity-1","name":"checkout latency","query":"histogram_quantile(0.95, rate(http_duration_seconds_bucket[5m]))","unit":"seconds"}`},
+	"create_alert_group": {
+		args:  `{"name":"checkout alerts"}`,
+		reads: map[string]string{"POST /entities/list": `[]`},
+	},
 	"acknowledge_alert": {
 		args:  `{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}`,
-		reads: map[string]string{"/alerts/monitor": `{"alert_rules":[{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}]}`},
+		reads: map[string]string{"/alerts/monitor": `{"alert_rules":[{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static","state":"firing"}]}`},
 	},
 	"reassign_alert":              {args: `{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static","owner_user_id":"user-1"}`},
 	"create_notification_channel": {args: `{"name":"oncall","type":"slack","destination":"https://hooks.slack.com/services/x"}`},
@@ -77,7 +93,29 @@ var writeToolFixtures = map[string]writeToolFixture{
 		args:  `{"channel_id":7}`,
 		reads: map[string]string{"/notification_settings/": `[{"id":7,"name":"oncall","type":"slack"}]`},
 	},
-	"create_alert_from_chart": {args: `{"surface":"discover-service","chart_key":"error_rate","service_name":"checkout","signal_key":"error_rate","name":"checkout errors"}`},
+	"create_alert_from_chart":         {args: `{"surface":"discover-service","chart_key":"error_rate","service_name":"checkout","signal_key":"error_rate","name":"checkout errors"}`},
+	"create_loop":                     {args: `{"template_slug":"investigate-last9-alert","params":{"channel":"#ops"}}`},
+	"create_alert_investigation_loop": {args: `{"params":{"channel":"#ops"}}`},
+	"create_dashboard_report_loop": {
+		args:  `{"params":{"dashboardId":"dash-1"}}`,
+		reads: map[string]string{"/dashboards/dash-1": `{"dashboard":{"id":"dash-1"}}`},
+	},
+	"create_alert_health_loop": {args: `{"params":{"channel":"#ops"}}`},
+	"update_loop": {
+		args:  `{"loop_id":"loop-1","name":"renamed"}`,
+		reads: map[string]string{"/loops/loops/loop-1": `{"id":"loop-1","name":"triage","version":3,"graph":{"nodes":[],"edges":[]}}`},
+	},
+	"set_loop_lifecycle": {
+		args:  `{"loop_id":"loop-1","status":"published"}`,
+		reads: map[string]string{"/loops/loops/loop-1": `{"id":"loop-1","name":"triage","version":3}`},
+	},
+	"preview_loop": {args: `{"template_slug":"daily-digest"}`},
+	"run_loop":     {args: `{"loop_id":"loop-1"}`},
+	"run_loop_runbook": {
+		args:  `{"runbook":"triage-latency","inputs":{"service":"payments"}}`,
+		reads: map[string]string{"/loops/loops": `{"loops":[{"id":"loop-1","name":"triage","status":"published","enabled":true,"runbook":{"enabled":true,"slug":"triage-latency","allowLiveRun":false,"inputs":[{"name":"service","required":true,"type":"string"}]}}]}`},
+	},
+	"delete_loop": {args: `{"loop_id":"loop-1","confirm":true}`},
 }
 
 func writeToolTestConfig(baseURL string) models.Config {
@@ -98,6 +136,7 @@ func connectTestSession(t *testing.T, cfg models.Config, client *http.Client) *m
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	if _, err := registerTools(server, cfg, client); err != nil {
 		t.Fatalf("register tools: %v", err)
 	}
@@ -127,6 +166,11 @@ func servedWriteTools(t *testing.T) (writes []string, reads map[string]bool) {
 			t.Fatalf("list tools: %v", err)
 		}
 		readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+		// send_feedback changes no organization state and has no verify read; its
+		// unknown outcomes are covered in tool_deadline_test.go.
+		if tool.Name == "send_feedback" {
+			continue
+		}
 		if !readOnly || hasWriteVerb(tool.Name) {
 			writes = append(writes, tool.Name)
 		} else {
@@ -163,10 +207,6 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 		}
 	}
 
-	// The production client with a short timeout, so a retrying transport would show.
-	client := *auth.GetHTTPClient()
-	client.Timeout = 300 * time.Millisecond
-
 	for _, name := range writes {
 		fixture, ok := writeToolFixtures[name]
 		if !ok {
@@ -178,13 +218,13 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 				t.Parallel()
 				var writesSeen atomic.Int32
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.Method != http.MethodGet {
+					body, known, isRead := fixture.read(r)
+					if !isRead {
 						writesSeen.Add(1)
 						writefault.Serve(w, r, fault)
 						return
 					}
-					body, ok := fixture.reads[r.URL.Path]
-					if !ok {
+					if !known {
 						t.Errorf("unexpected GET %s; add it to the %s fixture", r.URL.Path, name)
 						http.NotFound(w, r)
 						return
@@ -193,8 +233,8 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 				}))
 				defer srv.Close()
 
-				session := connectTestSession(t, writeToolTestConfig(srv.URL), &client)
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				session := connectTestSession(t, writeToolTestConfig(srv.URL), shortWriteTimeoutClient(fixture))
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: json.RawMessage(fixture.args)})
 				if err != nil {
@@ -221,6 +261,46 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 			})
 		}
 	}
+}
+
+// shortWriteTimeoutClient caps only the write request, so a retrying transport shows well
+// inside the call's deadline. Reads keep the normal timeout: on a loaded CI runner a short
+// cap fails the lookup, or the write's connection, before the write reaches the server.
+func shortWriteTimeoutClient(fixture writeToolFixture) *http.Client {
+	client := *auth.GetHTTPClient()
+	client.Transport = writeTimeoutTransport{base: client.Transport, fixture: fixture, timeout: 2 * time.Second}
+	return &client
+}
+
+type writeTimeoutTransport struct {
+	base    http.RoundTripper
+	fixture writeToolFixture
+	timeout time.Duration
+}
+
+func (t writeTimeoutTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if _, _, isRead := t.fixture.read(r); isRead {
+		return t.base.RoundTrip(r)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), t.timeout)
+	resp, err := t.base.RoundTrip(r.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+// cancelOnClose keeps the write's deadline in force until the caller is done reading the body.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelOnClose) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 // A lost chart create response leaves no rule id to disable, so a rule the check finds is live.
@@ -264,12 +344,21 @@ func toolResultText(result *mcp.CallToolResult) string {
 func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 	oversized := strings.Repeat(" ", 5*1024*1024+1)
 	cases := map[string][]string{
-		"create_alert":            {"", "{}", "<html>ok</html>"},
-		"update_alert":            {"", "{}", "<html>ok</html>"},
-		"create_kpi":              {"", "{}"},
-		"create_alert_from_chart": {"", "{}", "<html>ok</html>"},
-		"create_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
-		"update_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
+		"create_alert":                    {"", "{}", "<html>ok</html>"},
+		"update_alert":                    {"", "{}", "<html>ok</html>"},
+		"create_kpi":                      {"", "{}"},
+		"create_alert_group":              {"", "{}", "<html>ok</html>"},
+		"create_alert_from_chart":         {"", "{}", "<html>ok</html>"},
+		"create_dashboard":                {"", "{}", `{"dashboard":null}`, oversized},
+		"update_dashboard":                {"", "{}", `{"dashboard":null}`, oversized},
+		"create_loop":                     {"", "{}", `{"loop":{}}`},
+		"create_alert_investigation_loop": {"", "{}", `{"loop":{}}`},
+		"create_dashboard_report_loop":    {"", "{}", `{"loop":{}}`},
+		"create_alert_health_loop":        {"", "{}", `{"loop":{}}`},
+		"update_loop":                     {"", "{}", "<html>ok</html>"},
+		"set_loop_lifecycle":              {"", "{}", "<html>ok</html>"},
+		"preview_loop":                    {"", "{}", "<html>ok</html>"},
+		"run_loop":                        {"", "{}", "<html>ok</html>"},
 	}
 	for name, bodies := range cases {
 		fixture := writeToolFixtures[name]
@@ -277,8 +366,8 @@ func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%d", name, i), func(t *testing.T) {
 				t.Parallel()
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.Method == http.MethodGet {
-						_, _ = w.Write([]byte(fixture.reads[r.URL.Path]))
+					if read, _, isRead := fixture.read(r); isRead {
+						_, _ = w.Write([]byte(read))
 						return
 					}
 					_, _ = w.Write([]byte(body))

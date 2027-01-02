@@ -15,10 +15,14 @@ func parseProfileType(raw string) (ProfileType, error) {
 		return ProfileTypeAlloc, nil
 	case string(ProfileTypeWall):
 		return ProfileTypeWall, nil
+	case string(ProfileTypeLock):
+		return ProfileTypeLock, nil
+	case string(ProfileTypeHeap):
+		return ProfileTypeHeap, nil
 	case string(ProfileTypeCPU), "":
 		return ProfileTypeCPU, nil
 	default:
-		return "", fmt.Errorf("profile_type must be cpu, alloc, or wall (got %q)", raw)
+		return "", fmt.Errorf("profile_type must be cpu, alloc, wall, lock, or heap (got %q)", raw)
 	}
 }
 
@@ -34,7 +38,7 @@ func clampFlamegraphLimit(limit int) int {
 }
 
 func buildFilterConditions(filters ProfileFilters, opts buildFilterOptions) []any {
-	conditions := make([]any, 0, 6)
+	conditions := make([]any, 0, 8)
 	if opts.includeProfileType {
 		profileType := filters.ProfileType
 		if profileType == "" {
@@ -56,6 +60,12 @@ func buildFilterConditions(filters ProfileFilters, opts buildFilterOptions) []an
 	}
 	if filters.Runtime != "" {
 		conditions = append(conditions, map[string]any{"$eq": []any{ResourceRuntime, filters.Runtime}})
+	}
+	if filters.TraceID != "" {
+		conditions = append(conditions, map[string]any{"$eq": []any{"TraceId", filters.TraceID}})
+	}
+	if filters.SpanID != "" {
+		conditions = append(conditions, map[string]any{"$eq": []any{"SpanId", filters.SpanID}})
 	}
 	return conditions
 }

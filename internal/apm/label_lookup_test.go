@@ -3,7 +3,10 @@ package apm
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,6 +79,112 @@ const (
 	sparseWindowSeconds  = 4 * 24 * 60 * 60
 )
 
+func TestResolveLabelWindowPreservesDurationAndValidatesBounds(t *testing.T) {
+	tests := []struct {
+		name              string
+		start, end        string
+		lookbackMinutes   float64
+		wantWindowSeconds int64
+		wantErr           string
+	}{
+		{name: "fractional lookback", lookbackMinutes: 1.5, wantWindowSeconds: 90},
+		{name: "whole lookback", lookbackMinutes: 2, wantWindowSeconds: 120},
+		{
+			name:              "maximum representable lookback",
+			lookbackMinutes:   float64(math.MaxInt64 / int64(time.Minute)),
+			wantWindowSeconds: (math.MaxInt64 / int64(time.Minute)) * 60,
+		},
+		{name: "overflowing lookback", lookbackMinutes: 1e300, wantErr: "lookback_minutes is too large"},
+		{name: "positive infinity", lookbackMinutes: math.Inf(1), wantErr: "lookback_minutes must be finite"},
+		{name: "not a number", lookbackMinutes: math.NaN(), wantErr: "lookback_minutes must be finite"},
+		{
+			name:              "explicit boundaries take precedence",
+			start:             "2026-11-25T02:00:00Z",
+			end:               "2026-11-25T02:03:00Z",
+			lookbackMinutes:   1.5,
+			wantWindowSeconds: 180,
+		},
+		{
+			name:    "equal boundaries",
+			start:   "2026-11-25T02:00:00Z",
+			end:     "2026-11-25T02:00:00Z",
+			wantErr: "end_time_iso must be after start_time_iso",
+		},
+		{
+			name:    "reversed boundaries",
+			start:   "2026-11-25T02:01:00Z",
+			end:     "2026-11-25T02:00:00Z",
+			wantErr: "start_time cannot be after end_time",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			window, err := resolveLabelWindow(tt.start, tt.end, tt.lookbackMinutes)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveLabelWindow() error: %v", err)
+			}
+			if got := window.end - window.start; got != tt.wantWindowSeconds {
+				t.Errorf("window = %ds, want %ds", got, tt.wantWindowSeconds)
+			}
+		})
+	}
+}
+
+func TestLabelLookupConsumersRejectUnrepresentableLookbackBeforeQuerying(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(*http.Client, models.Config) error
+	}{
+		{
+			name: "labels",
+			call: func(client *http.Client, cfg models.Config) error {
+				_, _, err := NewPromqlLabelsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelsArgs{
+					MatchQuery: "up", LookbackMinutes: 1e300,
+				})
+				return err
+			},
+		},
+		{
+			name: "label values",
+			call: func(client *http.Client, cfg models.Config) error {
+				_, _, err := NewPromqlLabelValuesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelValuesArgs{
+					MatchQuery: "up", Label: "job", LookbackMinutes: 1e300,
+				})
+				return err
+			},
+		},
+		{
+			name: "log services",
+			call: func(client *http.Client, cfg models.Config) error {
+				_, _, err := NewGetLogServicesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogServicesArgs{
+					LookbackMinutes: 1e300,
+				})
+				return err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, client, got := labelLookupServer(t, `[]`)
+			err := tt.call(client, cfg)
+			if err == nil || !strings.Contains(err.Error(), "lookback_minutes is too large") {
+				t.Fatalf("err = %v, want an unrepresentable-lookback error", err)
+			}
+			if len(*got) != 0 {
+				t.Fatalf("queries = %d, want 0", len(*got))
+			}
+		})
+	}
+}
+
 func TestPromqlLabelValues_ScopedEmptyRetriesWiderWithNote(t *testing.T) {
 	cfg, client, got := labelLookupServer(t, `[]`, `["bucket-a","bucket-b"]`)
 
@@ -143,6 +252,70 @@ func TestPromqlLabels_ScopedEmptyRetriesWiderWithNote(t *testing.T) {
 	}
 }
 
+// The live labels API reports __name__ even for a metric with no samples in the window,
+// so a result holding only __name__ must count as empty and keep the sparse retry.
+func TestPromqlLabels_OnlyNameLabelCountsAsEmpty(t *testing.T) {
+	wide := `{"labels":["__name__","BucketName","StorageType"]}`
+	for _, lookback := range []float64{0, 60} {
+		t.Run(fmt.Sprint(lookback), func(t *testing.T) {
+			cfg, client, got := labelLookupServer(t, `{"labels":["__name__"]}`, wide)
+
+			result, _, err := NewPromqlLabelsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelsArgs{
+				MatchQuery: "aws_cost_unblended_USD", LookbackMinutes: lookback,
+			})
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			if w := windows(*got); len(w) != 2 || w[1] != sparseWindowSeconds {
+				t.Fatalf("windows = %v, want a retry over %d", w, sparseWindowSeconds)
+			}
+			texts := lookupTexts(t, result)
+			if len(texts) != 2 || texts[0] != wide ||
+				!strings.HasPrefix(texts[1], "No labels in the last 60 minutes; found 3 over the last 4 days") {
+				t.Fatalf("texts = %q, want wider labels plus note", texts)
+			}
+		})
+	}
+}
+
+func TestPromqlLabels_OnlyNameLabelInBothWindowsSaysSo(t *testing.T) {
+	cfg, client, got := labelLookupServer(t, `{"labels":["__name__"]}`)
+
+	result, _, err := NewPromqlLabelsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelsArgs{
+		MatchQuery: "daily_metric",
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if len(*got) != 2 {
+		t.Fatalf("requests = %d, want 2", len(*got))
+	}
+	texts := lookupTexts(t, result)
+	want := "No labels in the last 60 minutes or the last 4 days."
+	if len(texts) != 2 || texts[0] != `{"labels":["__name__"]}` || texts[1] != want {
+		t.Fatalf("texts = %q, want the default body and %q", texts, want)
+	}
+}
+
+// Label values have no implicit entry: a lone "__name__" value is a real result.
+func TestPromqlLabelValues_LoneNameValueIsNotEmpty(t *testing.T) {
+	cfg, client, got := labelLookupServer(t, `["__name__"]`)
+
+	result, _, err := NewPromqlLabelValuesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelValuesArgs{
+		MatchQuery: "daily_metric",
+		Label:      "env",
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("requests = %d, want 1", len(*got))
+	}
+	if texts := lookupTexts(t, result); len(texts) != 1 || texts[0] != `["__name__"]` {
+		t.Fatalf("texts = %q, want the default window's values only", texts)
+	}
+}
+
 func TestPromqlLabels_ScopedEmptyBothWindowsSaysSo(t *testing.T) {
 	cfg, client, got := labelLookupServer(t, `{"labels":null}`)
 
@@ -203,10 +376,11 @@ func TestPromqlLabelValues_ScopedEmptyBothWindowsSaysSo(t *testing.T) {
 
 func TestPromqlLabelValues_ExplicitWindowNeverRetries(t *testing.T) {
 	cases := map[string]PromqlLabelValuesArgs{
-		"lookback_minutes":            {LookbackMinutes: 30},
-		"lookback_minutes at default": {LookbackMinutes: 60},
-		"start_time_iso":              {StartTimeISO: time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)},
-		"end_time_iso":                {EndTimeISO: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)},
+		"lookback_minutes":                 {LookbackMinutes: 30},
+		"lookback_minutes just over 60":    {LookbackMinutes: 61},
+		"start_time_iso":                   {StartTimeISO: time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)},
+		"end_time_iso":                     {EndTimeISO: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)},
+		"end_time_iso with lookback at 60": {EndTimeISO: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), LookbackMinutes: 60},
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -223,6 +397,50 @@ func TestPromqlLabelValues_ExplicitWindowNeverRetries(t *testing.T) {
 			}
 			if texts := lookupTexts(t, result); len(texts) != 1 || texts[0] != `[]` {
 				t.Fatalf("texts = %q, want the raw empty array only", texts)
+			}
+		})
+	}
+}
+
+// Agents usually pass lookback_minutes=60 explicitly; that is the default window, so it
+// must keep the sparse-metric retry rather than turn it off.
+func TestLabelLookups_ExplicitDefaultLookbackRetries(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(*http.Client, models.Config) (*mcp.CallToolResult, error)
+	}{
+		{
+			name: "label values",
+			call: func(client *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+				result, _, err := NewPromqlLabelValuesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelValuesArgs{
+					MatchQuery: "daily_metric", Label: "env", LookbackMinutes: 60,
+				})
+				return result, err
+			},
+		},
+		{
+			name: "labels",
+			call: func(client *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+				result, _, err := NewPromqlLabelsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelsArgs{
+					MatchQuery: "daily_metric", LookbackMinutes: 60,
+				})
+				return result, err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, client, got := labelLookupServer(t, `[]`, `["prod"]`)
+			result, err := tt.call(client, cfg)
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			if w := windows(*got); len(w) != 2 || w[0] != defaultWindowSeconds || w[1] != sparseWindowSeconds {
+				t.Fatalf("windows = %v, want [%d %d]", w, defaultWindowSeconds, sparseWindowSeconds)
+			}
+			if texts := lookupTexts(t, result); len(texts) != 2 || texts[0] != `["prod"]` || !strings.Contains(texts[1], "over the last 4 days") {
+				t.Fatalf("texts = %q, want the wider values plus the retry note", texts)
 			}
 		})
 	}
@@ -289,6 +507,55 @@ func TestPromqlLabelValues_FailedRetryKeepsDefaultResultWithNote(t *testing.T) {
 	texts := lookupTexts(t, result)
 	if len(texts) != 2 || texts[0] != `[]` || !strings.HasPrefix(texts[1], "No label values in the last 60 minutes; retrying over the last 4 days failed: ") {
 		t.Fatalf("texts = %q, want the default window's empty array and a failed-retry note", texts)
+	}
+}
+
+// failAfterFirst passes the first request through and fails every later one with err.
+type failAfterFirst struct {
+	base  http.RoundTripper
+	err   error
+	calls int
+}
+
+func (f *failAfterFirst) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.calls++
+	if f.calls > 1 {
+		return nil, f.err
+	}
+	return f.base.RoundTrip(r)
+}
+
+func TestLabelLookups_StoppedRetryReturnsContextError(t *testing.T) {
+	tools := map[string]func(*http.Client, models.Config) (*mcp.CallToolResult, error){
+		"label values": func(client *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+			result, _, err := NewPromqlLabelValuesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelValuesArgs{
+				MatchQuery: "daily_metric", Label: "env", LookbackMinutes: 60,
+			})
+			return result, err
+		},
+		"labels": func(client *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+			result, _, err := NewPromqlLabelsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelsArgs{
+				MatchQuery: "daily_metric", LookbackMinutes: 60,
+			})
+			return result, err
+		},
+	}
+	for name, call := range tools {
+		for _, stop := range []error{context.Canceled, context.DeadlineExceeded} {
+			t.Run(fmt.Sprintf("%s/%v", name, stop), func(t *testing.T) {
+				cfg, srvClient, _ := labelLookupServer(t, `[]`)
+				transport := &failAfterFirst{base: srvClient.Transport, err: stop}
+
+				result, err := call(&http.Client{Transport: transport}, cfg)
+
+				if transport.calls != 2 {
+					t.Fatalf("requests = %d, want the default lookup and the retry", transport.calls)
+				}
+				if !errors.Is(err, stop) || result != nil {
+					t.Fatalf("result = %v, err = %v; want no result and %v", result, err, stop)
+				}
+			})
+		}
 	}
 }
 

@@ -36,6 +36,7 @@ type GetServiceTracesArgs struct {
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z). Leave empty to default to current time."`
 	Limit           float64 `json:"limit,omitempty" jsonschema:"Maximum number of traces to return (optional, default: 10)"`
 	Env             string  `json:"env,omitempty" jsonschema:"Environment to filter by. Empty string if environment is unknown."`
+	Region          string  `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
 }
 
 // GetTracesQueryParams holds the parsed and validated parameters
@@ -70,6 +71,7 @@ type TraceData struct {
 	Timestamp   int64  `json:"timestamp"`
 	TraceState  string `json:"trace_state"`
 	StatusCode  string `json:"status_code"`
+	URL         string `json:"url,omitempty"`
 }
 
 // TraceQueryResponse represents the structured response
@@ -77,6 +79,66 @@ type TraceQueryResponse struct {
 	Data    []TraceData `json:"data"`
 	Success bool        `json:"success"`
 	Message string      `json:"message"`
+}
+
+// Field order matches json.Marshal on a map[string]any so output is byte-identical.
+type projectedTraceData struct {
+	Duration       int64  `json:"duration"`
+	ServiceName    string `json:"service_name"`
+	SpanID         string `json:"span_id"`
+	SpanKind       string `json:"span_kind"`
+	SpanName       string `json:"span_name"`
+	StatusCode     string `json:"status_code"`
+	Timestamp      int64  `json:"timestamp"`
+	TimestampLocal string `json:"timestamp_local"`
+	TraceID        string `json:"trace_id"`
+	TraceState     string `json:"trace_state"`
+	URL            string `json:"url,omitempty"`
+}
+
+type projectedTraceQueryResponse struct {
+	Data    []projectedTraceData `json:"data"`
+	L9Time  map[string]any       `json:"l9_time,omitempty"`
+	Message string               `json:"message"`
+	Success bool                 `json:"success"`
+}
+
+func marshalServiceTraceResponse(req *mcp.CallToolRequest, traceResponse TraceQueryResponse) ([]byte, error) {
+	_, loc := utils.RequestLocation(req)
+	if loc == nil {
+		return json.Marshal(traceResponse)
+	}
+	projected := projectedTraceQueryResponse{
+		Message: traceResponse.Message,
+		Success: traceResponse.Success,
+	}
+	if traceResponse.Data != nil {
+		projected.Data = make([]projectedTraceData, len(traceResponse.Data))
+		var first time.Time
+		for i, row := range traceResponse.Data {
+			instant := traceInstantInt64(row.Timestamp)
+			if i == 0 {
+				first = instant
+			}
+			projected.Data[i] = projectedTraceData{
+				Duration:       row.Duration,
+				ServiceName:    row.ServiceName,
+				SpanID:         row.SpanID,
+				SpanKind:       row.SpanKind,
+				SpanName:       row.SpanName,
+				StatusCode:     row.StatusCode,
+				Timestamp:      row.Timestamp,
+				TimestampLocal: instant.In(loc).Format(time.RFC3339),
+				TraceID:        row.TraceID,
+				TraceState:     row.TraceState,
+				URL:            row.URL,
+			}
+		}
+		if !first.IsZero() {
+			projected.L9Time = utils.TimeProjectionMetadata(req, first)
+		}
+	}
+	return json.Marshal(projected)
 }
 
 // TraceDetailsResponse represents the response returned by the dedicated trace details endpoint.
@@ -225,6 +287,10 @@ func buildTraceDetailsRequestURL(cfg models.Config, params *GetTracesQueryParams
 // GetServiceTracesHandler creates a handler for getting traces by service or ID
 func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetServiceTracesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetServiceTracesArgs) (*mcp.CallToolResult, any, error) {
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		// Parse and validate parameters
 		queryParams, err := parseGetServiceTraceParams(args, cfg)
 		if err != nil {
@@ -277,13 +343,20 @@ func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(contex
 			traceResponse.Message = fmt.Sprintf("Retrieved %d traces for service: %s", len(traceResponse.Data), queryParams.ServiceName)
 		}
 
-		jsonData, err := json.Marshal(traceResponse)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
+		startMs, endMs := startTime.UnixMilli(), endTime.UnixMilli()
+		for i := range traceResponse.Data {
+			row := &traceResponse.Data[i]
+			if row.TraceID != "" {
+				row.URL = dlBuilder.BuildTracesLink(startMs, endMs, nil, row.TraceID, row.SpanID)
+			}
+		}
+
+		jsonData, err := marshalServiceTraceResponse(req, traceResponse)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
 
-		// Build deep link URL
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
 		// Build pipeline from filters
 		pipeline := []map[string]interface{}{
 			{
@@ -291,7 +364,7 @@ func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(contex
 				"query": map[string]interface{}{"$and": buildGetTracesFilters(queryParams)},
 			},
 		}
-		dashboardURL := dlBuilder.BuildTracesLink(startTime.UnixMilli(), endTime.UnixMilli(), pipeline, queryParams.TraceID, "")
+		dashboardURL := dlBuilder.BuildTracesLink(startMs, endMs, pipeline, queryParams.TraceID, "")
 
 		return &mcp.CallToolResult{
 			// Escalate soft failures (e.g. malformed 200 body) per the

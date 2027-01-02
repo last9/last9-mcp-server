@@ -118,7 +118,7 @@ func TestGetLogAttributesHandler_LogsExplorerLink(t *testing.T) {
 		t.Fatalf("handler returned error: %v", err)
 	}
 	raw, _ := res.Meta["reference_url"].(string)
-	want := "/v2/organizations/last9/logs?cluster=cluster-1&from=1770651245&to=1770653045"
+	want := "https://app.last9.io/v2/organizations/last9/logs?cluster=cluster-1&from=1770651245&to=1770653045"
 	if raw != want {
 		t.Fatalf("reference_url = %q, want %q", raw, want)
 	}

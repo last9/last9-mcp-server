@@ -6,6 +6,15 @@ this file — edit here, not there.
 This is a **public** repo. Never put internal backend paths, handler or route names,
 customer names, or infrastructure identifiers in code, comments, docs, commits, or PRs.
 
+## Fleet guardrails (quick check)
+
+- **GitHub issue/PR defaults:** Assign filed issues and PRs to `coder9io` (`--assignee coder9io`), and request PR review from `reviewer9io` (`--reviewer reviewer9io`). Never assign `@me` when filing issues for bugs unless explicitly asked.
+- **No merging without explicit approval:** Never run `gh pr merge` unless the user explicitly asks to merge; check status/checks and ask first.
+- **QA-only / no-code runs:** When asked for QA only, do not edit `.go` source files — report the finding for `coder9io`. Local-only unit tests are not a "QA PASS" without live end-to-end verification.
+- **Upstream HTTP errors:** Always use `utils.NewUpstreamHTTPError(resp, op)` or `utils.SanitizeUpstreamBody(...)` (never interpolate raw `body` into errors, and do not silently drop the shared helper in error-handling fixes).
+- **Local Claude Code evals:** Use `claude -p` with OAuth subscription login — never set `ANTHROPIC_API_KEY=` and never pass `--bare` (disables OAuth and `CLAUDE.md`).
+- **Base branch:** Diff against `origin/main` (never `origin/master`).
+
 ## Orientation
 
 An MCP server in Go (module `last9-mcp`) that exposes Last9 observability as tools,
@@ -100,10 +109,11 @@ tq-017/log_query gate run in the PR body.
 The four highest-token tools — `get_logs`, `get_traces`, `get_service_logs`,
 `prometheus_range_query` — serve a short `*_base.md` description (firing blurb + critical
 rules + a `last9://reference/...` pointer). Their full manuals live in
-`internal/prompts/references/` (`logjson.md`, `tracejson.md`, `service_logs.md`,
-`metrics.md`, `investigation.md`) and are registered as MCP resources in `resources.go`.
-`alerting.md` is the shared manual for the alert tools; their descriptions keep the critical
-rules and a one-line pointer to it.
+`skills/last9-query-languages/references/` (`logjson.md`, `tracejson.md`,
+`service_logs.md`, `metrics.md`) and are registered as MCP resources in `resources.go`.
+`investigation.md` lives in `skills/investigate-latency-spike/references/`.
+`skills/author-alert/references/alerting.md` is the shared manual for the alert tools; their
+descriptions keep the critical rules and a one-line pointer to it.
 
 - The `*_base.md` suffix means progressive disclosure and nothing else. A description with
   no manual of its own must not carry it.
@@ -179,6 +189,12 @@ asserts per-toolset membership and copy — update it in the same change.
 
 ### Prompts and resources
 
+**Guidance lives in `skills/`.** Agent Skill `SKILL.md` files and their one-level
+`references/` are the single source for workflow prompts and reference resources. The Go
+server embeds those files, strips skill frontmatter from prompt bodies, and preserves the
+existing MCP prompt names and `last9://reference/*` URIs. Change guidance in `skills/`, not
+in `internal/prompts`.
+
 **`workflows.Register` and `registerReferenceResources` are siblings of `registerAllTools`,
 at all three call sites.** They are not tools and must not be nested inside
 `registerAllTools`.
@@ -187,8 +203,8 @@ Three call sites: `buildServer` in `main.go` (stdio, and `--http` once per effec
 set), and `dump.go` twice — once for `dump-tools`, once for
 `dump-prompts`. Miss one and `dump_prompts_test.go` fails on a prompt count with no hint why.
 
-MCP prompts live one-per-file in `internal/workflows/`, with their text embedded in
-`internal/prompts/prompts.go` as `<Name>Workflow`.
+MCP prompt registration lives one-per-file in `internal/workflows/`; its text comes from
+the corresponding Agent Skill through `internal/prompts/prompts.go` as `<Name>Workflow`.
 
 ### Server instructions
 
@@ -229,7 +245,7 @@ one.
 ### Toolsets
 
 - CLI/env: `--toolsets` / `LAST9_TOOLSETS` (alias `LAST9_MCP_TOOLSETS`). Comma-separated:
-  `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `profiles`, `grafana`, `investigate`, `all`.
+  `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `rum`, `grafana`, `investigate`, `all`.
 - Empty / unset / `all` → full surface. Unknown names fail fast with the valid list.
 - `core` tools in `toolsets.go` (`get_current_time`, `get_workspace_overview`) join every parsed
   set; add a tool there only when other tools' arguments depend on it or the server
@@ -238,6 +254,9 @@ one.
   `--toolsets=logs`. The API token's scope is what limits backend reads.
 - In `--http` mode, `X-Last9-Toolsets` (or `?toolsets=`) narrows one request to its intersection
   with the startup set; `toolset_servers.go` caches one server per effective set.
+- `X-Last9-User-Scopes` without `write` routes a request to a read-only server per toolset
+  set and mode (`servingHTTPServer` in `main.go`). It only narrows: no header, a blank one,
+  `write`, or a startup already `--read-only` with no allowed writes keep the normal route.
 - `dump-tools` honors the same flags and env, and loads `.env` first. The canonical snapshot
   is unset/`all`; use `--toolsets=investigate` to measure the automation surface.
 
@@ -439,10 +458,22 @@ non-finite metric samples.
 explicit field win whenever it is set.** Normalize the legacy value once, inside the
 predicate, and table-test conflicting inputs through every tool that calls it.
 
+### Result size
+
+**Cap a tool result after final rendering, summaries and hints included.** Trim whole
+entries, never mid-entry, and keep the counts and the hint saying what was dropped. Advertise
+a size limit (in a description or metadata) only when every successful result shape,
+aggregates included, is held under it.
+
 ### Contracts
 
 `contracts/` holds JSON schemas and fixtures pinned by sha256 in `contracts_test.go`.
 Editing one without updating its pin fails a test whose message will not explain itself.
+
+`contracts/mcp-event-subscriptions-v*.json` is shared with the API repository. Only additive
+changes (a new optional field or call section) may edit an existing `-vN.json` in place;
+breaking ones follow the versioned (`-v2`) rollout in `contracts/README.md`. While coding on either copy, run the API repository's contract sync
+check (its coding instructions give the command) to confirm byte-for-byte parity.
 
 ## Pull requests
 
@@ -488,5 +519,6 @@ results is the same defect class as a wrong number. Dependency bumps get a singl
 
 Rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a fresh empty `[Unreleased]`
 above it, and bump `version` in `package.json` — that bump is what the release workflow
-detects. Minor when tools or resources are added, patch for fixes alone; mark any breaking
+detects. Bump `gemini-extension.json` to the same version; `TestGeminiExtensionManifest`
+fails until they match. Minor when tools or resources are added, patch for fixes alone; mark any breaking
 change with a leading `**Breaking:**`.

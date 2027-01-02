@@ -3,55 +3,94 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
-	"strings"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 )
 
-// A client rotating toolset combinations must not force a build per request:
-// every set it can name is built once, then served from the cache.
-func TestToolsetServersBuildEveryRequestableSetOnce(t *testing.T) {
+func TestToolsetServersBoundCachedSets(t *testing.T) {
+	const maxCached = maxCachedToolsetServers
 	c, b := newBlockingCache(t)
 	b.gate = ""
-	var names []string
-	for _, name := range toolsets.ValidNames() {
-		if name != "all" {
-			names = append(names, name)
+	sets := make([]toolsets.Set, maxCached+1)
+	for i := range sets {
+		sets[i] = toolsets.Set{fmt.Sprintf("tool_%d", i): {}}
+		handlerWithin(t, c, sets[i])
+	}
+	if len(c.cached) != maxCached {
+		t.Fatalf("cache holds %d servers, want at most %d", len(c.cached), maxCached)
+	}
+	handlerWithin(t, c, sets[0])
+	if n := b.count(sets[0]); n != 2 {
+		t.Fatalf("built evicted set %d times, want 2", n)
+	}
+}
+
+func TestToolsetServersPinActiveEntryAndShutdownEviction(t *testing.T) {
+	c, b := newBlockingCache(t)
+	b.gate = ""
+	activeSet := toolsets.Set{"active": {}}
+	idleSets := make([]toolsets.Set, maxCachedToolsetServers-1)
+	handlerWithin(t, c, activeSet)
+	for i := range idleSets {
+		idleSets[i] = toolsets.Set{fmt.Sprintf("idle_%d", i): {}}
+		handlerWithin(t, c, idleSets[i])
+	}
+
+	requestStarted := make(chan struct{})
+	releaseRequest := make(chan struct{})
+	var activeShutdowns atomic.Int32
+	var idleShutdowns atomic.Int32
+	c.mu.Lock()
+	c.cached[toolSetKey(activeSet)].handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(requestStarted)
+		<-releaseRequest
+	})
+	c.cached[toolSetKey(activeSet)].shutdown = func(context.Context) error {
+		activeShutdowns.Add(1)
+		return nil
+	}
+	for _, idleSet := range idleSets {
+		c.cached[toolSetKey(idleSet)].shutdown = func(context.Context) error {
+			idleShutdowns.Add(1)
+			return nil
 		}
 	}
-	sets := map[string]toolsets.Set{}
-	for range 2 {
-		for mask := 1; mask < 1<<len(names); mask++ {
-			var spec []string
-			for i, name := range names {
-				if mask&(1<<i) != 0 {
-					spec = append(spec, name)
-				}
-			}
-			allowed, err := toolsets.Parse(strings.Join(spec, ","))
-			if err != nil {
-				t.Fatal(err)
-			}
-			sets[toolSetKey(allowed)] = allowed
-			handlerWithin(t, c, allowed)
-		}
+	c.mu.Unlock()
+
+	activeDone := make(chan error, 1)
+	go func() {
+		activeDone <- c.serveHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), activeSet)
+	}()
+	<-requestStarted
+	for _, idleSet := range idleSets {
+		handlerWithin(t, c, idleSet)
 	}
-	for key, allowed := range sets {
-		if n := b.count(allowed); n != 1 {
-			t.Errorf("built %q %d times, want 1", key, n)
-		}
+	handlerWithin(t, c, toolsets.Set{"ninth": {}})
+
+	c.mu.Lock()
+	_, activeCached := c.cached[toolSetKey(activeSet)]
+	c.mu.Unlock()
+	if !activeCached {
+		t.Fatal("active least-recently-used server was evicted")
 	}
-	// The cache's bound: one entry per set a request can name, never more.
-	if len(c.cached) != len(sets) {
-		t.Fatalf("cache holds %d servers for %d requestable sets", len(c.cached), len(sets))
+	if got := activeShutdowns.Load(); got != 0 {
+		t.Fatalf("active server shut down %d times before request completed", got)
+	}
+	close(releaseRequest)
+	if err := <-activeDone; err != nil {
+		t.Fatal(err)
+	}
+	if got := idleShutdowns.Load(); got != 1 {
+		t.Fatalf("idle server shut down %d times, want 1", got)
 	}
 }
 
@@ -92,7 +131,7 @@ func (b *blockingBuilds) count(allowed toolsets.Set) int32 {
 func newBlockingCache(t *testing.T) (*toolsetServers, *blockingBuilds) {
 	t.Helper()
 	b := &blockingBuilds{gate: "get_logs", started: make(chan struct{}, 8), release: make(chan struct{})}
-	c := NewHTTPServer(nil, models.Config{}, b.build).servers
+	c := &toolsetServers{build: b.build, cached: map[string]*toolsetServer{}}
 	t.Cleanup(func() {
 		b.open()
 		_ = c.shutdown(context.Background())
@@ -100,26 +139,19 @@ func newBlockingCache(t *testing.T) (*toolsetServers, *blockingBuilds) {
 	return c, b
 }
 
-func handlerWithin(t *testing.T, c *toolsetServers, allowed toolsets.Set) http.Handler {
+func handlerWithin(t *testing.T, c *toolsetServers, allowed toolsets.Set) {
 	t.Helper()
-	type result struct {
-		h   http.Handler
-		err error
-	}
-	done := make(chan result, 1)
+	done := make(chan error, 1)
 	go func() {
-		h, err := c.handler(allowed)
-		done <- result{h, err}
+		done <- c.serveHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), allowed)
 	}()
 	select {
-	case r := <-done:
-		if r.err != nil {
-			t.Fatal(r.err)
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
 		}
-		return r.h
 	case <-time.After(5 * time.Second):
 		t.Fatalf("handler(%v) blocked behind another set's build", allowed)
-		return nil
 	}
 }
 
@@ -132,8 +164,7 @@ func TestToolsetServersBuildOutsideTheLock(t *testing.T) {
 
 	slow := make(chan error, 1)
 	go func() {
-		_, err := c.handler(logs)
-		slow <- err
+		slow <- c.serveHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), logs)
 	}()
 	<-b.started
 
@@ -148,22 +179,19 @@ func TestToolsetServersBuildOutsideTheLock(t *testing.T) {
 func TestToolsetServersBuildEachSetOnce(t *testing.T) {
 	c, b := newBlockingCache(t)
 	logs := toolsets.Set{"get_logs": {}}
-	handlers := make(chan http.Handler, 2)
+	done := make(chan error, 2)
 	for range 2 {
 		go func() {
-			h, err := c.handler(logs)
-			if err != nil {
-				t.Error(err)
-			}
-			handlers <- h
+			done <- c.serveHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), logs)
 		}()
 	}
 	<-b.started
 	time.Sleep(50 * time.Millisecond)
 	b.open()
-	first, second := <-handlers, <-handlers
-	if first == nil || first != second {
-		t.Fatalf("concurrent misses got handlers %p and %p, want one shared handler", first, second)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
 	}
 	if n := b.count(logs); n != 1 {
 		t.Fatalf("built logs %d times, want 1", n)
@@ -174,7 +202,7 @@ func TestToolsetServersRetryAFailedBuild(t *testing.T) {
 	c, b := newBlockingCache(t)
 	traces := toolsets.Set{"get_traces": {}}
 	b.failNext.Store(true)
-	if _, err := c.handler(traces); err == nil {
+	if err := c.serveHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), traces); err == nil {
 		t.Fatal("want the build error")
 	}
 	handlerWithin(t, c, traces)

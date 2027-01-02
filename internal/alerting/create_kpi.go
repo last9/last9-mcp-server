@@ -19,11 +19,11 @@ import (
 
 type CreateKPIArgs struct {
 	EntityID     string `json:"entity_id" jsonschema:"(Required) Alert group/entity UUID that will own the KPI"`
-	Name         string `json:"name" jsonschema:"(Required) KPI name, unique within the alert group; alert expressions refer to the KPI by an indicator name you choose, not this name"`
+	Name         string `json:"name" jsonschema:"(Required) KPI name unique in group"`
 	Query        string `json:"query" jsonschema:"(Required) PromQL query; check it returns data with prometheus_range_query first"`
-	Unit         string `json:"unit" jsonschema:"(Required) Unit label of the query's raw value, for example seconds, ms, percent, ratio, count, req/s; it does not convert values"`
+	Unit         string `json:"unit" jsonschema:"(Required) Raw unit label without conversion"`
 	Description  string `json:"description,omitempty" jsonschema:"What the KPI measures (optional)"`
-	DataSourceID string `json:"data_source_id,omitempty" jsonschema:"Data source UUID to evaluate the query against (optional; defaults to the alert group's data source)"`
+	DataSourceID string `json:"data_source_id,omitempty" jsonschema:"Datasource UUID, default group datasource"`
 }
 
 func NewCreateKPIHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, CreateKPIArgs) (*mcp.CallToolResult, any, error) {
@@ -64,7 +64,7 @@ func NewCreateKPIHandler(client *http.Client, cfg models.Config) func(context.Co
 		}
 		text := string(body) + "\n\nKeep this id and bind it in expression_args / indicators_used; do not call create_kpi again for the same query."
 		result := alertMutationResult(cfg, []byte(text), "")
-		link := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAlertingGroupsLink()
+		link := deeplink.NewBuilderForConfig(cfg).BuildAlertingGroupsLink()
 		result.Meta = deeplink.ToMetaWithLink(link, "Open alert group")
 		return result, nil, nil
 	}

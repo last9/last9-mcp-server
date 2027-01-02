@@ -64,10 +64,33 @@ func QueryGoldenSignals(ctx context.Context, client *http.Client, cfg models.Con
 	windowMin := intervalMinutes(q.Window.Start.Unix(), q.Window.End.Unix())
 	end := q.Window.End.Unix()
 
-	rows, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: end})
+	var (
+		rows    map[string]*ServiceSummaryRow
+		latency apiPromInstantResp
+	)
+	err := utils.RunOrdered(ctx,
+		func(ctx context.Context) error {
+			var err error
+			rows, err = summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: end})
+			return err
+		},
+		func(ctx context.Context) error {
+			var err error
+			latency, err = fetchPromInstantSeries(ctx, client, cfg, "golden signals latency", goldenLatencyQuery(matcher, windowMin), end)
+			return err
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
+	signals := goldenSignalsFromCounts(rows, windowMin)
+	if err := addGoldenLatency(signals, latency); err != nil {
+		return nil, err
+	}
+	return signals, nil
+}
+
+func goldenSignalsFromCounts(rows map[string]*ServiceSummaryRow, windowMin int) map[string]GoldenSignals {
 	signals := make(map[string]GoldenSignals)
 	for _, row := range rows {
 		s := signals[row.Service]
@@ -87,11 +110,10 @@ func QueryGoldenSignals(ctx context.Context, client *http.Client, cfg models.Con
 		}
 		signals[service] = s
 	}
+	return signals
+}
 
-	latency, err := fetchPromInstantSeries(ctx, client, cfg, "golden signals latency", goldenLatencyQuery(matcher, windowMin), end)
-	if err != nil {
-		return nil, err
-	}
+func addGoldenLatency(signals map[string]GoldenSignals, latency apiPromInstantResp) error {
 	for _, r := range latency {
 		service := r.Metric["service_name"]
 		if service == "" {
@@ -99,7 +121,7 @@ func QueryGoldenSignals(ctx context.Context, client *http.Client, cfg models.Con
 		}
 		val, err := parsePromInstantValue(r.Value)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if math.IsNaN(val) || math.IsInf(val, 0) {
 			continue
@@ -121,7 +143,7 @@ func QueryGoldenSignals(ctx context.Context, client *http.Client, cfg models.Con
 		s.LatencyByEnv[env] = l
 		signals[service] = s
 	}
-	return signals, nil
+	return nil
 }
 
 // QueryDirectDependents returns the services calling q.Service, busiest first.

@@ -54,7 +54,7 @@ func TestGetDashboardHandler_Summary(t *testing.T) {
 
 	text := testResult(t, NewGetDashboardHandler(srv.Client(), testGrafanaConfig(srv.URL)), GetDashboardArgs{UID: "abc123"})
 
-	for _, want := range []string{`"uid": "abc123"`, "Service Health", "timeseries", "http_errors_total", "env", "marcusolsson-csv-datasource-panel", "unsupportedPanelTypes"} {
+	for _, want := range []string{`"uid":"abc123"`, "Service Health", "timeseries", "http_errors_total", "env", "marcusolsson-csv-datasource-panel", "unsupportedPanelTypes"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("summary missing %q\n%s", want, text)
 		}

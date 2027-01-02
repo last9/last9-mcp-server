@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"last9-mcp/internal/models"
@@ -15,7 +16,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const validateDashboardMaxWindow = 24 * time.Hour
+const (
+	validateDashboardMaxWindow = 24 * time.Hour
+	validateMaxConcurrency     = 10
+)
 
 var noQueryVizTypes = map[string]struct{}{
 	"section":  {},
@@ -29,6 +33,7 @@ type ValidateDashboardArgs struct {
 	StartTimeISO        string         `json:"start_time_iso" jsonschema:"(Required) Start of the validation window in RFC3339/ISO8601"`
 	EndTimeISO          string         `json:"end_time_iso" jsonschema:"(Required) End of the validation window in RFC3339/ISO8601"`
 	Variables           map[string]any `json:"variables,omitempty"`
+	Region              string         `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
 }
 
 // GetValidateDashboardInputSchema returns the MCP-facing schema so nested
@@ -40,11 +45,11 @@ func GetValidateDashboardInputSchema() map[string]any {
 		"properties": map[string]any{
 			"dashboard_id": map[string]any{
 				"type":        "string",
-				"description": "Saved dashboard UUID. Mutually exclusive with dashboard_definition.",
+				"description": "Saved UUID, excludes dashboard_definition",
 			},
 			"dashboard_definition": map[string]any{
 				"type":        "object",
-				"description": "Inline dashboard object (name, panels[].queries[], variables). Mutually exclusive with dashboard_id. Dry run — nothing is persisted.",
+				"description": "Unsaved dashboard with name, panels and variables. Query type range/instant, query_type for language. Logs take index_type and bare index_name. Excludes dashboard_id.",
 			},
 			"start_time_iso": map[string]any{
 				"type":        "string",
@@ -56,7 +61,10 @@ func GetValidateDashboardInputSchema() map[string]any {
 			},
 			"variables": map[string]any{
 				"type":        "object",
-				"description": "Optional variable values overriding dashboard defaults (scalars only).",
+				"description": "Scalar variable overrides",
+			},
+			"region": map[string]any{
+				"type": "string", "description": "Region to query. Defaults to the configured region.",
 			},
 		},
 		"required": []string{"start_time_iso", "end_time_iso"},
@@ -67,6 +75,8 @@ type validatedDashboardArgs struct {
 	dashboardID *string
 	definition  map[string]any
 	window      map[string]string
+	startTime   time.Time
+	endTime     time.Time
 	variables   map[string]any
 }
 
@@ -143,6 +153,8 @@ func validateDashboardInput(args ValidateDashboardArgs) (*validatedDashboardArgs
 			"start": args.StartTimeISO,
 			"end":   args.EndTimeISO,
 		},
+		startTime: start,
+		endTime:   end,
 		variables: callerVars,
 	}
 	if hasID {
@@ -174,6 +186,10 @@ func NewValidateDashboardHandler(client *http.Client, cfg models.Config) func(co
 				"detail":  errs,
 			})
 		}
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 
 		exec := &validateExecutor{client: client, cfg: cfg}
 		result := runValidateDashboard(ctx, exec, parsed)
@@ -198,13 +214,14 @@ func unwrapDashboardEnvelope(definition map[string]any) (map[string]any, bool, s
 	return dashboard, true, ""
 }
 
-func jsonToolResult(v any) (*mcp.CallToolResult, any, error) {
-	body, err := json.Marshal(v)
+func jsonToolResult(report map[string]any) (*mcp.CallToolResult, any, error) {
+	body, err := json.Marshal(report)
 	if err != nil {
 		return nil, nil, fmt.Errorf("marshal report: %w", err)
 	}
 	return &mcp.CallToolResult{
 		Content: []mcp.Content{&mcp.TextContent{Text: string(body)}},
+		IsError: report["error"] == "dashboard_fetch_failed",
 	}, nil, nil
 }
 
@@ -269,20 +286,37 @@ func runValidateDashboard(ctx context.Context, exec *validateExecutor, parsed *v
 		}
 	}
 
-	panelRecords := make([]map[string]any, 0, len(panels))
+	run := &validateRun{
+		exec:       exec,
+		window:     newParsedWindow(parsed),
+		indexCache: newLogIndexCache(),
+	}
+	prepCfg := &panelPrepConfig{
+		preview:    exec.preview,
+		callerVars: parsed.variables,
+		defaults:   defaults,
+		builtins:   run.window.builtins,
+	}
+	panelRecords := make([]map[string]any, len(panels))
+	panelRecordsAny := make([]any, len(panels))
+	var jobs []targetJob
 	for index, raw := range panels {
 		panel, ok := raw.(map[string]any)
 		if !ok {
-			panelRecords = append(panelRecords, malformedPanelRecord(index, raw))
+			record := malformedPanelRecord(index, raw)
+			panelRecords[index] = record
+			panelRecordsAny[index] = record
 			continue
 		}
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					panelRecords = append(panelRecords, panelFailureRecord(panel, fmt.Errorf("%v", r)))
+					record := panelFailureRecord(panel, fmt.Errorf("%v", r))
+					panelRecords[index] = record
+					panelRecordsAny[index] = record
 				}
 			}()
-			record := validatePanel(ctx, panel, exec, parsed.variables, defaults, window, dashboardRef)
+			record, panelJobs := preparePanel(panel, prepCfg)
 			if !exec.preview {
 				shaped := panel
 				if source == "saved" {
@@ -292,9 +326,12 @@ func runValidateDashboard(ctx context.Context, exec *validateExecutor, parsed *v
 					record["shape_problems"] = problems
 				}
 			}
-			panelRecords = append(panelRecords, record)
+			panelRecords[index] = record
+			panelRecordsAny[index] = record
+			jobs = append(jobs, panelJobs...)
 		}()
 	}
+	executeTargetJobs(ctx, run, jobs)
 
 	summary := summarize(panelRecords)
 	defaultsStr := map[string]string{}
@@ -325,27 +362,18 @@ func runValidateDashboard(ctx context.Context, exec *validateExecutor, parsed *v
 			"dashboard_defaults": defaultsStr,
 		},
 		"summary":   summary,
-		"panels":    panelRecords,
+		"panels":    panelRecordsAny,
 		"timestamp": utils.Now().UTC().Format("2006-01-02T15:04:05Z"),
 	}
 
-	// Round-trip through JSON so validateReport sees []any shapes consistently.
-	encoded, err := json.Marshal(out)
-	if err != nil {
-		return map[string]any{"success": false, "error": "internal_error", "detail": err.Error()}
-	}
-	var check map[string]any
-	if err := json.Unmarshal(encoded, &check); err != nil {
-		return map[string]any{"success": false, "error": "internal_error", "detail": err.Error()}
-	}
-	if violations := validateReport(check); len(violations) > 0 {
+	if violations := validateReport(out); len(violations) > 0 {
 		return map[string]any{
 			"success": false,
 			"error":   "internal_invalid_report",
 			"detail":  violations,
 		}
 	}
-	return check
+	return out
 }
 
 func panelVizType(panel map[string]any) string {
@@ -381,7 +409,7 @@ func panelFailureRecord(panel map[string]any, err error) map[string]any {
 		"name":               name,
 		"visualization_type": panelVizType(panel),
 		"classification":     "query",
-		"targets":            []map[string]any{failureTarget(0, err)},
+		"targets":            []any{failureTarget(0, err)},
 	}
 }
 
@@ -402,7 +430,7 @@ func malformedPanelRecord(index int, raw any) map[string]any {
 		"name":               nil,
 		"visualization_type": nil,
 		"classification":     "query",
-		"targets": []map[string]any{invalidQueryTarget(
+		"targets": []any{invalidQueryTarget(
 			0, fmt.Sprintf("panels[%d] must be an object, got %T", index, raw),
 		)},
 	}
@@ -439,30 +467,40 @@ func detectQueryType(query map[string]any) string {
 	return "unknown"
 }
 
-func validatePanel(
-	ctx context.Context,
-	panel map[string]any,
-	exec *validateExecutor,
-	callerVars, defaults map[string]any,
-	window map[string]string,
-	dashboardRef string,
-) map[string]any {
-	_ = dashboardRef
+type panelPrepConfig struct {
+	preview    bool
+	vizType    string
+	callerVars map[string]any
+	defaults   map[string]any
+	builtins   map[string]string
+}
+
+type targetJob struct {
+	targets     []any
+	targetIndex int
+	target      map[string]any
+	queryType   string
+	resolved    any
+	vizType     string
+	logIndex    string
+}
+
+func preparePanel(panel map[string]any, cfg *panelPrepConfig) (map[string]any, []targetJob) {
 	vizType := panelVizType(panel)
 	record := map[string]any{
 		"panel_id":           panel["id"],
 		"name":               panel["name"],
 		"visualization_type": nilIfEmpty(vizType),
 		"classification":     "query",
-		"targets":            []map[string]any{},
+		"targets":            []any{},
 	}
 
 	queries := asAnySlice(panel["queries"])
 	_, isCSV := panel["csv"]
 	if _, noQuery := noQueryVizTypes[vizType]; noQuery || isCSV || len(queries) == 0 {
 		if rawQueries, present := panel["queries"]; present && rawQueries != nil && queries == nil {
-			record["targets"] = []map[string]any{invalidQueryTarget(0, "queries must be a list of query objects")}
-			return record
+			record["targets"] = []any{invalidQueryTarget(0, "queries must be a list of query objects")}
+			return record, nil
 		}
 		record["classification"] = "no_query"
 		reason := "no_queries_defined"
@@ -472,45 +510,41 @@ func validatePanel(
 			reason = vizType + "_panel"
 		}
 		record["reason"] = reason
-		return record
+		return record, nil
 	}
 
-	targets := make([]map[string]any, 0, len(queries))
+	targets := make([]any, len(queries))
+	targetCfg := *cfg
+	targetCfg.vizType = vizType
+	var jobs []targetJob
 	for index, raw := range queries {
 		query, ok := raw.(map[string]any)
 		if !ok {
-			targets = append(targets, invalidQueryTarget(
+			targets[index] = invalidQueryTarget(
 				index, fmt.Sprintf("queries[%d] must be an object, got %T", index, raw),
-			))
+			)
 			continue
 		}
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					targets = append(targets, failureTarget(index, fmt.Errorf("%v", r)))
+					targets[index] = failureTarget(index, fmt.Errorf("%v", r))
 				}
 			}()
-			targets = append(targets, validateTarget(ctx, query, index, vizType, exec, callerVars, defaults, window))
+			target, job := prepareTarget(query, index, &targetCfg)
+			targets[index] = target
+			if job != nil {
+				job.targets = targets
+				jobs = append(jobs, *job)
+			}
 		}()
 	}
-	if len(targets) == 0 {
-		record["classification"] = "no_query"
-		record["reason"] = "no_queries_defined"
-	} else {
-		record["targets"] = targets
-	}
-	return record
+	record["targets"] = targets
+	return record, jobs
 }
 
-func validateTarget(
-	ctx context.Context,
-	query map[string]any,
-	index int,
-	vizType string,
-	exec *validateExecutor,
-	callerVars, defaults map[string]any,
-	window map[string]string,
-) map[string]any {
+func prepareTarget(query map[string]any, index int, cfg *panelPrepConfig) (map[string]any, *targetJob) {
+	vizType := cfg.vizType
 	queryType := detectQueryType(query)
 	expr := query["expr"]
 	target := map[string]any{
@@ -524,31 +558,43 @@ func validateTarget(
 		"diagnosis":    nil,
 	}
 
+	if err := checkQueryMode(query); err != nil {
+		target["status"] = "invalid_query"
+		target["lint"] = []any{lintFinding("invalid_query_mode", severityError, err.Error())}
+		return target, nil
+	}
+
 	// Checked before interpolation: an unknown type's pipeline operators ($and, $eq)
 	// would otherwise be reported as unresolved dashboard variables.
 	if err := checkQueryType(query); err != nil {
 		target["status"] = "invalid_query"
 		target["query_type"] = "unknown"
 		target["lint"] = []any{lintFinding("unknown_query_type", severityError, err.Error())}
-		return target
+		return target, nil
+	}
+
+	logIndex, indexErr := dashboardLogIndex(query)
+	if indexErr != nil {
+		target["status"] = "invalid_query"
+		target["lint"] = []any{lintFinding("invalid_log_index", severityError, indexErr.Error())}
+		return target, nil
 	}
 
 	var resolved any
 	var used map[string]map[string]any
 	var unresolved []string
-	builtins := windowRangeBuiltins(window)
 
 	if queryType == "log_json" || queryType == "trace_json" {
 		pipeline := parsePipeline(expr)
 		if pipeline != nil {
-			resolved, used, unresolved = interpolatePipelineWithBuiltins(pipeline, callerVars, defaults, builtins)
+			resolved, used, unresolved = interpolatePipelineWithBuiltins(pipeline, cfg.callerVars, cfg.defaults, cfg.builtins)
 		} else {
-			resolved, used, unresolved = interpolatePipelineWithBuiltins(expr, callerVars, defaults, builtins)
+			resolved, used, unresolved = interpolatePipelineWithBuiltins(expr, cfg.callerVars, cfg.defaults, cfg.builtins)
 		}
 	} else {
 		exprStr, _ := expr.(string)
 		var s string
-		s, used, unresolved = interpolateWithBuiltins(exprStr, callerVars, defaults, builtins)
+		s, used, unresolved = interpolateWithBuiltins(exprStr, cfg.callerVars, cfg.defaults, cfg.builtins)
 		resolved = s
 	}
 	if len(used) > 0 {
@@ -557,15 +603,15 @@ func validateTarget(
 	if len(unresolved) > 0 {
 		target["status"] = "unresolved_variable"
 		target["unresolved_variables"] = unresolved
-		return target
+		return target, nil
 	}
 
-	if exec.preview {
+	if cfg.preview {
 		encoded, err := json.Marshal(resolved)
 		if err != nil || len(encoded) > previewInputBytes {
 			target["status"] = "invalid_query"
 			target["note"] = "resolved query exceeds 65536 bytes; shorten the query or variable values"
-			return target
+			return target, nil
 		}
 		target["resolved_query"] = resolved
 	}
@@ -578,23 +624,66 @@ func validateTarget(
 	target["lint"] = lintAny
 	if hasBlockingError(findings) {
 		target["status"] = "invalid_query"
-		return target
+		return target, nil
 	}
-
-	var outcome executionOutcome
-	switch queryType {
-	case "promql":
-		exprStr, _ := resolved.(string)
-		outcome = exec.runPromQL(ctx, exprStr, window, vizType)
-	case "log_json":
-		indexName, _ := query["index_name"].(string)
-		outcome = exec.runLogJSON(ctx, resolved, window, indexName)
-	default:
+	if queryType != "promql" && queryType != "log_json" {
 		target["status"] = "unsupported_execution"
 		target["note"] = queryType + " execution is not supported; lint-only"
-		return target
+		return target, nil
 	}
+	return target, &targetJob{
+		targetIndex: index,
+		target:      target,
+		queryType:   queryType,
+		resolved:    resolved,
+		vizType:     vizType,
+		logIndex:    logIndex,
+	}
+}
 
+func executeTargetJobs(ctx context.Context, run *validateRun, jobs []targetJob) {
+	if len(jobs) == 0 {
+		return
+	}
+	if len(jobs) == 1 {
+		executeTargetJob(ctx, run, jobs[0])
+		return
+	}
+	workers := min(validateMaxConcurrency, len(jobs))
+	jobCh := make(chan targetJob, len(jobs))
+	for _, job := range jobs {
+		jobCh <- job
+	}
+	close(jobCh)
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for job := range jobCh {
+				executeTargetJob(ctx, run, job)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func executeTargetJob(ctx context.Context, run *validateRun, job targetJob) {
+	defer func() {
+		if r := recover(); r != nil {
+			job.targets[job.targetIndex] = failureTarget(job.targetIndex, fmt.Errorf("%v", r))
+		}
+	}()
+	var outcome executionOutcome
+	switch job.queryType {
+	case "promql":
+		exprStr, _ := job.resolved.(string)
+		outcome = run.runPromQL(ctx, exprStr, job.vizType)
+	case "log_json":
+		outcome = run.runLogJSON(ctx, job.resolved, job.logIndex)
+	}
+	target := job.target
 	target["execution"] = map[string]any{
 		"tool":        outcome.tool,
 		"duration_ms": outcome.durationMs,
@@ -602,11 +691,10 @@ func validateTarget(
 	}
 	if outcome.status != "executed" {
 		target["status"] = outcome.status
-		return target
+		return
 	}
-
 	target["evidence"] = boundedEvidence(outcome.payload)
-	if exec.preview {
+	if run.exec.preview {
 		boundPreviewEvidence(target)
 	}
 	if hasData(outcome.payload) {
@@ -616,7 +704,6 @@ func validateTarget(
 		target["status"] = "valid_no_data"
 		target["diagnosis"] = nil
 	}
-	return target
 }
 
 func nilIfEmpty(s string) any {
