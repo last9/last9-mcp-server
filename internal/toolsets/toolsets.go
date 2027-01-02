@@ -189,6 +189,8 @@ var investigateExtras = []string{
 	"get_alert_evidence",
 }
 
+// investigateExcluded lists opt-in tools that need extra configuration. The investigate
+// composite leaves them out, and they do not decide whether their domain is included.
 var investigateExcluded = map[string]struct{}{
 	"create_dynamic_probe": {},
 	"list_dynamic_probes":  {},
@@ -228,6 +230,9 @@ func (s Set) Includes(name string) bool {
 	}
 	if tools, ok := named[name]; ok {
 		for _, tool := range tools {
+			if _, optional := investigateExcluded[tool]; optional {
+				continue
+			}
 			if !s.Allows(tool) {
 				return false
 			}
