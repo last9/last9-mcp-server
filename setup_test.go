@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -254,5 +255,35 @@ func TestConfigureSetupClientCommands(t *testing.T) {
 				t.Fatalf("CLI-configured client wrote files under home: %v", entries)
 			}
 		})
+	}
+}
+
+// Interactive installers such as `npx skills add` prompt the user, so child
+// processes must read setup's own stdin rather than an immediate EOF.
+func TestDefaultSetupEnvForwardsStdin(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	input, err := os.CreateTemp(t.TempDir(), "stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.WriteString("yes\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	origStdin := os.Stdin
+	os.Stdin = input
+	t.Cleanup(func() { os.Stdin = origStdin })
+
+	var stdout, stderr bytes.Buffer
+	env, err := defaultSetupEnv(&stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runCommandOrDryRun(env, false, "sh", "-c", `read answer && [ "$answer" = yes ]`); err != nil {
+		t.Fatalf("child did not read forwarded stdin: %v (stderr: %s)", err, stderr.String())
 	}
 }
