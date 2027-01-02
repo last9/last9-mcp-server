@@ -16,6 +16,10 @@ Fetch log lines for one named service, including HTTP errors by status code or c
 
 Body search needs lookback_minutes or start_time_iso. Query log_index_envs separately; omit unknown index.
 
+**Envelope:** `truncated`, `trimmed_items`, `partial`: disclose; follow `hints`.
+
+**Guardrail (server-configured):** `off` (default), `shadow`, `enforce` (reject). Follow reason-coded `hints`; narrow the window, do not retry. `estimate_unavailable` never rejects.
+
 Reference: `last9://reference/service_logs`.
 
 ## When to use

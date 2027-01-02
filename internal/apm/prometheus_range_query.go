@@ -2,6 +2,7 @@ package apm
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/prom"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -63,9 +65,13 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 			Window:     float64(window),
 			Step:       int64(args.Step),
 		})
-		res, out, err := promToolResult(raw, err, choice.note)
+		if err != nil {
+			res, out, err := promToolResult(raw, err, choice.note)
+			return withMetricsLink(res, choice.cfg, metricsLink{StartSec: startTimeParam, EndSec: endTimeParam, Query: query}), out, err
+		}
+		res := withDatasourceNote(promRangeQueryResult(raw), choice.note)
 		res = withMetricsLink(res, choice.cfg, metricsLink{StartSec: startTimeParam, EndSec: endTimeParam, Query: query})
-		if err == nil && res != nil && !res.IsError {
+		if !res.IsError {
 			if series, parseErr := parsePromTimeSeries(raw); parseErr == nil {
 				plotted := finiteTimeSeries(series)
 				chart := MetricChartResult{Query: query, StartTime: startTimeParam, EndTime: endTimeParam, Unit: sharedUnit(plotted), Series: plotted}
@@ -78,7 +84,7 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 				res.StructuredContent = chart
 			}
 		}
-		return res, out, err
+		return res, nil, nil
 	}
 }
 
@@ -123,6 +129,38 @@ func sharedUnit(series []TimeSeries) string {
 		unit, seen = item.Metric["unit"], true
 	}
 	return unit
+}
+
+// promRangeQueryResult returns the series array as the upstream sent it,
+// trimming trailing series past MaxResultTextBytes. A body that is not a
+// series array is passed through untouched.
+func promRangeQueryResult(body []byte) *mcp.CallToolResult {
+	var series []json.RawMessage
+	if err := json.Unmarshal(body, &series); err != nil {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}
+	}
+	var env utils.ResultEnvelope
+	if len(series) == 0 {
+		env.Hint("No series matched. Check the metric name with prometheus_label_values (label __name__) and label names and values with prometheus_labels and prometheus_label_values, or widen the window.")
+	}
+	text := string(body)
+	if len(body) > utils.MaxResultTextBytes {
+		kept, omitted := utils.FitItems(series, utils.MaxResultTextBytes, jsonArraySize)
+		encoded, err := json.Marshal(kept)
+		if err == nil {
+			text = string(encoded)
+			env.Trim(omitted, utils.MaxResultTextBytes)
+		}
+	}
+	return utils.EnvelopeToolResult(text, env)
+}
+
+func jsonArraySize(items []json.RawMessage) int {
+	size := 2 + max(len(items)-1, 0)
+	for _, item := range items {
+		size += len(item)
+	}
+	return size
 }
 
 // Prometheus rejects a range query resolving to more than 11,000 points per series.

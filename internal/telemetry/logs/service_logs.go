@@ -16,6 +16,7 @@ import (
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/telemetry/guardrail"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -40,6 +41,7 @@ type ServiceLogsResponse struct {
 	WindowSource       string         `json:"window_source,omitempty"`
 	WindowMinutes      int            `json:"window_minutes,omitempty"`
 	coverageStatus     string
+	envelope           utils.ResultEnvelope
 }
 
 // LogEntry represents a single log entry
@@ -96,6 +98,8 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, err
 		}
+		// Built per call so estimates go to the region the query will read.
+		guard := guardrail.New(client, cfg)
 		// Validate required parameters
 		if args.ServiceName == "" {
 			return nil, nil, fmt.Errorf("service_name is required")
@@ -169,13 +173,32 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, err
 		}
 
+		queries := []guardrail.Query{{
+			Tool: "get_service_logs", Signal: guardrail.Logs, Pipeline: logjsonQuery,
+			StartMs: startTime.UnixMilli(), EndMs: endTime.UnixMilli(), Index: normalizedIndex,
+		}}
+		if args.ResponseMode == logResponseModeRaw && statusField != "" && guardrailModeActive(cfg.QueryGuardrail.Mode) {
+			queries = append(queries, guardrail.Query{
+				Tool: "get_service_logs", Signal: guardrail.Logs, Pipeline: outcomeAggregatePipeline(logjsonQuery, plannedOutcomeField(statusField)),
+				StartMs: startTime.UnixMilli(), EndMs: endTime.UnixMilli(), Index: normalizedIndex,
+			})
+		}
+		verdict := guard.CheckAll(ctx, req, queries)
+		if verdict.Blocked {
+			return verdict.RejectionResult(), nil, nil
+		}
+
 		// Fetch raw logs using the existing logs API approach. When index is omitted,
 		// keep the query on the no-index path that matches the live dashboard/API.
 		logs, err := fetchServiceLogs(ctx, client, cfg, args.ServiceName, startTime, endTime, limit, logjsonQuery, normalizedIndex, projection)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to fetch service logs: %w", err)
 		}
+		verdict.AddHints(&logs.envelope)
 		logs.HTTPStatusField = statusField
+		if logs.Count == 0 {
+			logs.envelope.Hint("No log lines matched. Before concluding there are none, confirm the service name with did_you_mean or get_service_profile, check env and index against the profile, relax filters, or widen the window.")
+		}
 		matchedTermCounts := annotateBodyFilterMatches(logs.Logs, args.BodyFilters)
 		if args.ResponseMode == logResponseModeRaw && statusField != "" {
 			outcome := map[string]interface{}{}
@@ -243,19 +266,13 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			}
 		}
 
-		full := &mcp.CallToolResult{
-			Meta: meta,
-			Content: []mcp.Content{
-				&mcp.TextContent{
-					Text: string(responseJSON),
-				},
-			},
-		}
+		result := utils.EnvelopeToolResult(string(responseJSON), logs.envelope)
+		result.Meta = meta
 		if summarized {
-			bounded, err := boundResult(full, cfg.MCPServerInfo)
+			bounded, err := boundResult(result, cfg.MCPServerInfo)
 			return bounded, nil, err
 		}
-		bounded, err := boundServiceLogsRawResult(full, serviceLogsBoundRequest{
+		bounded, err := boundServiceLogsRawResult(result, serviceLogsBoundRequest{
 			req: req, logs: logs, rows: rawRows, rowsComplete: rawRowsComplete,
 			meta: meta, query: logjsonQuery, bounds: bounds, limit: limit, info: cfg.MCPServerInfo, args: args,
 		})
@@ -310,6 +327,7 @@ func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundReque
 		limited.RawLimit = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
 		limited.Hint = withUnfilteredServiceLogsHint(rawLimitHint(n, count, r.limit), r.args)
 		limited.coverageStatus = "partial"
+		limited.envelope.Trim(count-n, maxRawResultBytes)
 		projected := serviceLogsMetadataMap(&limited)
 		var rows []logTimeRow
 		var metadata *logTimeMetadata
@@ -327,7 +345,9 @@ func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundReque
 		if err != nil {
 			return nil, err
 		}
-		return &mcp.CallToolResult{Meta: limitedMeta, Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}, nil
+		limitedResult := utils.EnvelopeToolResult(string(encoded), limited.envelope)
+		limitedResult.Meta = limitedMeta
+		return limitedResult, nil
 	})
 }
 
@@ -680,12 +700,12 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 		func(ctx context.Context, _ int, chunk utils.TimeChunk) (serviceLogsChunkResult, error) {
 			chunkCtx, cancel := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
 			defer cancel()
-			return fetchServiceLogsChunk(chunkCtx, client, cfg, service, logjsonQuery, chunk.StartMs, chunk.EndMs, limit, index, projection)
+			return fetchServiceLogsChunk(chunkCtx, client, cfg, service, logjsonQuery, chunk.StartMs, chunk.EndMs, limit+1, index, projection)
 		}, utils.StopOnClientError())
 
 	logs := make([]LogEntry, 0, limit)
 	verified := len(chunks) > 0 && startTime.Nanosecond() == 0 && endTime.Nanosecond() == 0
-	bounded := false
+	matched := 0
 	var (
 		// partialErr carries chunk context (e.g. "chunk 3/6 failed: ...") and
 		// is used both for the all-chunks-failed hard error and for the
@@ -719,7 +739,7 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 		remaining := limit - len(logs)
 		chunkLogs := r.Value.logs
 		verified = verified && r.Value.verified
-		bounded = bounded || len(chunkLogs) >= limit || len(chunkLogs) > remaining
+		matched += len(chunkLogs)
 		// Track whether this chunk's results were fully truncated away so the
 		// debug log records every successful chunk, not just the ones that
 		// fit inside the limit.
@@ -758,21 +778,26 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 		)
 	}
 
+	truncated := matched > limit
 	coverageStatus := ""
 	if verified {
 		coverageStatus = "complete"
-		if bounded {
+		if truncated {
 			coverageStatus = "partial"
 		}
 	}
-	return &ServiceLogsResponse{
+	response := &ServiceLogsResponse{
 		Service:        service,
 		StartTime:      startTime.Format(time.RFC3339),
 		EndTime:        endTime.Format(time.RFC3339),
 		Count:          len(logs),
 		Logs:           logs,
 		coverageStatus: coverageStatus,
-	}, nil
+	}
+	if truncated {
+		response.envelope.Truncate(limit)
+	}
+	return response, nil
 }
 
 // Same hard-fail rule as get_logs: no retry through the chunked path, so the
@@ -799,6 +824,8 @@ func fetchServiceLogsViaSearchAPI(
 	logs := parseServiceLogEntries(result, service, projection)
 	// The server bounds lines across the whole sample; this tool's contract is
 	// an entry count, so hold it here too.
+	logsTruncated, _ := result["logs_truncated"].(bool)
+	truncated := logsTruncated || len(logs) > limit
 	if len(logs) > limit {
 		logs = logs[:limit]
 	}
@@ -818,6 +845,10 @@ func fetchServiceLogsViaSearchAPI(
 	}
 	if stats, ok := result["search_stats"].(map[string]any); ok {
 		response.SearchStats = stats
+	}
+	utils.SkipFailedSearchChunks(response.SearchStats, &response.envelope)
+	if truncated {
+		response.envelope.Truncate(limit)
 	}
 	return response, nil
 }

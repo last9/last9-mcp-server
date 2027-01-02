@@ -39,7 +39,7 @@ func TestGetLogsStopsLaunchingChunksAfterClientError(t *testing.T) {
 	for _, code := range []int{http.StatusBadRequest, http.StatusUnprocessableEntity} {
 		srv, requests := clientErrorServer(t, always(code))
 
-		_, err := fetchLogJSONQuery(context.Background(), srv.Client(), testLogsConfig(srv.URL),
+		_, _, err := fetchLogJSONQuery(context.Background(), srv.Client(), testLogsConfig(srv.URL),
 			[]map[string]interface{}{{"type": "filter"}}, 0, fanoutWindowMs, GetLogsArgs{})
 		if err == nil {
 			t.Fatalf("HTTP %d: expected error", code)
@@ -80,7 +80,7 @@ func TestGetLogsRunsEveryChunkAfterTransientError(t *testing.T) {
 		return http.StatusOK
 	})
 
-	_, err := fetchLogJSONQuery(context.Background(), srv.Client(), testLogsConfig(srv.URL),
+	_, _, err := fetchLogJSONQuery(context.Background(), srv.Client(), testLogsConfig(srv.URL),
 		[]map[string]interface{}{{"type": "filter"}}, 0, fanoutWindowMs, GetLogsArgs{})
 	if err == nil || !strings.Contains(err.Error(), "chunk 24/24 failed") {
 		t.Fatalf("expected the oldest chunk's 502 to fail the call, got %v", err)

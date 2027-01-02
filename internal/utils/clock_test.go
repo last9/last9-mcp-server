@@ -64,6 +64,7 @@ func TestGetTimeRangeAnchoredAtFakeNow(t *testing.T) {
 func TestNoRawTimeNowInQueryWindows(t *testing.T) {
 	// Wall-clock uses that are not query windows: timeouts, token expiry.
 	allowed := map[string]bool{
+		"session.go":                    true, // guardrail idle expiry must advance even under the fake query clock
 		"clock.go":                      true,
 		"tasks_extension.go":            true, // saturation warning rate limiting
 		"tool_phase.go":                 true, // elapsed-time measurement

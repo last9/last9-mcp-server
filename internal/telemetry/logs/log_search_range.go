@@ -35,6 +35,11 @@ var errAggregateOverLogSearchWindow = fmt.Errorf(
 func searchLogsByWindow(
 	ctx context.Context, client *http.Client, cfg models.Config, req utils.LogSearchRequest,
 ) (map[string]any, error) {
+	// Fetch one probe row per raw window, but compute piece coverage at the caller's limit.
+	limit := min(req.Limit, utils.LogSearchMaxSampleSize)
+	if req.Limit > 0 && req.Limit < utils.LogSearchMaxSampleSize {
+		req.Limit++
+	}
 	post := func(ctx context.Context, req utils.LogSearchRequest) (*http.Response, error) {
 		in := apilogs.SearchInput{
 			Pipeline: req.Pipeline, StartMs: req.StartMs, EndMs: req.EndMs,
@@ -62,7 +67,6 @@ func searchLogsByWindow(
 	if ctx.Err() != nil {
 		return nil, utils.CallerStopped(ctx, req.Op)
 	}
-	limit := min(req.Limit, utils.LogSearchMaxSampleSize)
 	return mergeLogSearchWindows(results, limit)
 }
 

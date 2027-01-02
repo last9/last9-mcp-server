@@ -219,31 +219,31 @@ var promptDescriptionFiles = map[string]string{
 }
 
 var simplePromptDescriptionFiles = map[string]bool{
-	"create_alert.md":                 true,
-	"delete_alert.md":                 true,
-	"patch_alert.md":                  true,
-	"patch_dashboard.md":              true,
-	"recommend_alert_config.md":       true,
-	"update_alert.md":                 true,
-	"add_drop_rule.md":                true,
-	"create_dashboard.md":             true,
-	"delete_dashboard.md":             true,
-	"delete_dashboard_snapshot.md":    true,
-	"get_alert_evidence.md":           true,
-	"get_dashboard.md":                true,
-	"get_dashboard_snapshot.md":       true,
-	"get_drop_rules.md":               true,
-	"get_exception_fix_status.md":     true,
-	"get_notification_channels.md":    true,
-	"investigate_exception_case.md":   true,
-	"list_dashboard_snapshots.md":     true,
-	"list_dashboards.md":              true,
-	"list_datasources.md":             true,
+	"create_alert.md":                  true,
+	"delete_alert.md":                  true,
+	"patch_alert.md":                   true,
+	"patch_dashboard.md":               true,
+	"recommend_alert_config.md":        true,
+	"update_alert.md":                  true,
+	"add_drop_rule.md":                 true,
+	"create_dashboard.md":              true,
+	"delete_dashboard.md":              true,
+	"delete_dashboard_snapshot.md":     true,
+	"get_alert_evidence.md":            true,
+	"get_dashboard.md":                 true,
+	"get_dashboard_snapshot.md":        true,
+	"get_drop_rules.md":                true,
+	"get_exception_fix_status.md":      true,
+	"get_notification_channels.md":     true,
+	"investigate_exception_case.md":    true,
+	"list_dashboard_snapshots.md":      true,
+	"list_dashboards.md":               true,
+	"list_datasources.md":              true,
 	"list_exception_fix_candidates.md": true,
-	"preview_exception_fix.md":        true,
-	"request_exception_fix_pr.md":     true,
-	"update_dashboard.md":             true,
-	"validate_dashboard.md":           true,
+	"preview_exception_fix.md":         true,
+	"request_exception_fix_pr.md":      true,
+	"update_dashboard.md":              true,
+	"validate_dashboard.md":            true,
 }
 
 func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
@@ -577,6 +577,30 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 	}
 }
 
+func TestQueryToolGuidanceNamesEnvelopeFields(t *testing.T) {
+	// Tail shared by the short form (size-budgeted tools) and prometheus's longer one.
+	const envelope = "`trimmed_items`, `partial`"
+	for name, desc := range map[string]string{
+		"get_logs":               prompts.LogjsonReference,
+		"get_traces":             prompts.GetTracesDescription,
+		"get_service_logs":       prompts.GetServiceLogsDescription,
+		"get_service_traces":     prompts.GetServiceTracesDescription,
+		"prometheus_range_query": prompts.PromqlRangeQueryDetails,
+	} {
+		if !strings.Contains(desc, envelope) || !strings.Contains(desc, "disclose; follow `hints`") {
+			t.Errorf("%s description must name the result envelope fields", name)
+		}
+	}
+}
+
+func TestLogjsonReferenceDocumentsQueryGuardrail(t *testing.T) {
+	for _, want := range []string{"server-configured guardrail", "`off` (default)", "`shadow`", "`enforce`", "reason-coded `hints`", "narrowing the window", "estimate_unavailable"} {
+		if !strings.Contains(prompts.LogjsonReference, want) {
+			t.Errorf("logjson reference missing %q", want)
+		}
+	}
+}
+
 // Services record either http.status_code or http.response.status_code, so a
 // hard-coded key silently returns zero rows for the other; agents must discover it.
 func TestGetTracesDescriptionDiscoversHTTPStatusField(t *testing.T) {
@@ -653,7 +677,7 @@ func TestPercentileReferenceManualsMatchToolDescriptions(t *testing.T) {
 				"Discover and use a normalized route field before aggregation",
 				"group or aggregate exact raw URI values individually",
 				"never normalize or merge URI variants afterward",
-				"When `l9_result.partial=true`, preserve returned rows and explicitly disclose partial coverage",
+				"When the result envelope reports `truncated`, preserve returned rows and explicitly disclose that the row limit cut the result",
 				"never infer or convert units",
 				`"function": {"$quantile": [0.99, "attributes['latency_ms']"]}`,
 				`"window": ["24", "hours"]`,

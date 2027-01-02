@@ -123,7 +123,7 @@ func scanLogAttributes(ctx context.Context, in logAttributeScanInput) (logAttrib
 		query := cloneURLValues(in.BaseQuery)
 		query.Set("start", fmt.Sprintf("%d", sliceStart))
 		query.Set("end", fmt.Sprintf("%d", sliceEnd))
-		attributes, matched, err := discoverLogAttributes(ctx, in.Client, in.Config, in.Pipeline, sliceStart, sliceEnd, in.Index, query)
+		attributes, matched, err := discoverLogAttributes(ctx, in.Client, in.Config, in.Pipeline, sliceStart, sliceEnd, in.Index, query, nil)
 		if err != nil {
 			return logAttributeDiscovery{}, err
 		}

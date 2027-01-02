@@ -27,8 +27,13 @@ type traceUpstreamError struct {
 }
 
 type traceHTTPErrorOptions struct {
-	hint           string
+	advice         utils.UpstreamAdvice
 	recoveryRegion *string
+}
+
+var tracePipelineAdvice = utils.UpstreamAdvice{
+	SchemaHint:    tracePipelineSchemaHint,
+	DiscoveryTool: "get_trace_attributes_for_pipeline",
 }
 
 func (e *traceUpstreamError) SystemError() bool {
@@ -66,7 +71,7 @@ func isTraceClientRequestError(err error) bool {
 func traceUpstreamStatusMessage(statusCode int) string {
 	switch statusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return "Check the connection credentials and trace-data access."
+		return utils.UpstreamAuthAdvice(statusCode)
 	case http.StatusNotFound:
 		return "The trace capability may be unavailable or disabled."
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
@@ -92,11 +97,11 @@ func newTraceHTTPErrorForRegion(response *http.Response, region string) error {
 }
 
 func newTracePipelineHTTPError(response *http.Response) error {
-	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{hint: tracePipelineSchemaHint})
+	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{advice: tracePipelineAdvice})
 }
 
 func newTracePipelineHTTPErrorForRegion(response *http.Response, region string) error {
-	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{hint: tracePipelineSchemaHint, recoveryRegion: &region})
+	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{advice: tracePipelineAdvice, recoveryRegion: &region})
 }
 
 func newTraceHTTPErrorWithOptions(response *http.Response, options traceHTTPErrorOptions) error {
@@ -107,9 +112,13 @@ func newTraceHTTPErrorWithOptions(response *http.Response, options traceHTTPErro
 	}
 	if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
 		body := utils.ReadLimitedResponseBody(response.Body, 4<<10)
-		err.message = fmt.Sprintf("Review the tool arguments and retry. Upstream response: %s", body)
-		if options.hint != "" {
-			err.message += "\n\n" + options.hint
+		next := utils.UnknownFieldNextAction(body, options.advice.DiscoveryTool)
+		if next == "" {
+			next = "Review the tool arguments and retry."
+		}
+		err.message = fmt.Sprintf("%s Upstream response: %s", next, body)
+		if options.advice.SchemaHint != "" {
+			err.message += "\n\n" + options.advice.SchemaHint
 		}
 		return err
 	}

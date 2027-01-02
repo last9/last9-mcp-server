@@ -51,7 +51,7 @@ func TestQueryRange_RetriesTransientStatusOnce(t *testing.T) {
 			cfg := testLogsConfig(srv.URL)
 			cfg.UseLogSearchAPI = false
 
-			if _, err := fetchLogJSONQuery(ctx, srv.Client(), cfg,
+			if _, _, err := fetchLogJSONQuery(ctx, srv.Client(), cfg,
 				[]map[string]interface{}{{"type": "filter"}},
 				1_700_000_000_000, 1_700_000_600_000, GetLogsArgs{}); err != nil {
 				t.Fatalf("fetchLogJSONQuery after one %d: %v", status, err)
@@ -71,7 +71,7 @@ func TestQueryRange_RetriesTransientStatusOnce(t *testing.T) {
 				map[string]interface{}{"function": map[string]interface{}{"$count": []interface{}{}}, "as": "count"},
 			}}}
 
-			if _, err := fetchLogJSONQuery(ctx, srv.Client(), cfg, pipeline,
+			if _, _, err := fetchLogJSONQuery(ctx, srv.Client(), cfg, pipeline,
 				1_700_000_000_000, 1_700_000_600_000, GetLogsArgs{}); err != nil {
 				t.Fatalf("fetchLogJSONQuery aggregate after one %d: %v", status, err)
 			}
@@ -106,7 +106,7 @@ func TestQueryRange_RetriesAtMostOnceOnPersistent502(t *testing.T) {
 	cfg := testLogsConfig(srv.URL)
 	cfg.UseLogSearchAPI = false
 
-	_, err := fetchLogJSONQuery(context.Background(), srv.Client(), cfg,
+	_, _, err := fetchLogJSONQuery(context.Background(), srv.Client(), cfg,
 		[]map[string]interface{}{{"type": "filter"}},
 		1_700_000_000_000, 1_700_000_600_000, GetLogsArgs{})
 	var upstream *utils.UpstreamHTTPError
@@ -129,7 +129,7 @@ func TestQueryRange_DoesNotRetryNonTransientStatuses(t *testing.T) {
 			cfg := testLogsConfig(srv.URL)
 			cfg.UseLogSearchAPI = false
 
-			_, err := fetchLogJSONQuery(context.Background(), srv.Client(), cfg,
+			_, _, err := fetchLogJSONQuery(context.Background(), srv.Client(), cfg,
 				[]map[string]interface{}{{"type": "filter"}},
 				1_700_000_000_000, 1_700_000_600_000, GetLogsArgs{})
 			if err == nil {
@@ -153,7 +153,7 @@ func TestQueryRange_CancelDuringRetryDelayStopsWithoutRetrying(t *testing.T) {
 		cancel()
 	}()
 
-	_, err := fetchLogJSONQuery(ctx, srv.Client(), cfg,
+	_, _, err := fetchLogJSONQuery(ctx, srv.Client(), cfg,
 		[]map[string]interface{}{{"type": "filter"}},
 		1_700_000_000_000, 1_700_000_600_000, GetLogsArgs{})
 	if !errors.Is(err, context.Canceled) {

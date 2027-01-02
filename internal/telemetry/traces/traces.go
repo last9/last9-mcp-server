@@ -15,6 +15,7 @@ import (
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/telemetry/guardrail"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -44,6 +45,8 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		if err != nil {
 			return nil, nil, err
 		}
+		// Built per call so estimates go to the region the query will read.
+		guard := guardrail.New(client, requestCfg)
 		// Check if tracejson_query is provided
 		if len(args.TracejsonQuery) == 0 {
 			return nil, nil, fmt.Errorf("tracejson_query parameter is required. tracejson_query is a JSON array of stages (filter/parse/aggregate/window_aggregate) — see last9://reference/tracejson")
@@ -63,9 +66,13 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 			return nil, nil, fmt.Errorf("TraceId filters require an explicit window: set lookback_minutes or start_time_iso")
 		}
 		boundFinalSelectLimit(args.TracejsonQuery, effectiveGetTracesLimit(requestCfg, args.Limit))
-		if _, _, err := parseTimeRangeFromArgs(args); err != nil {
+		startTime, endTime, err := parseTimeRangeFromArgs(args)
+		if err != nil {
 			return nil, nil, fmt.Errorf("failed to parse time range: %v", err)
 		}
+		// The estimate and every executed request share this pipeline, so the
+		// cost check prices exactly what runs.
+		wireQuery := escapeTraceRegexpBackslashes(args.TracejsonQuery).([]map[string]interface{})
 
 		select {
 		case getTracesSlots <- struct{}{}:
@@ -77,12 +84,22 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 			)
 		}
 
-		// Handle tracejson_query directly
+		verdict := guard.Check(ctx, req, guardrail.Query{
+			Tool: "get_traces", Signal: guardrail.Traces, Pipeline: wireQuery,
+			StartMs: startTime, EndMs: endTime,
+		})
+		if verdict.Blocked {
+			return verdict.RejectionResult(), nil, nil
+		}
+
 		result, err := handleTraceJSONQuery(ctx, client, traceJSONQueryInput{
-			req:   req,
-			cfg:   requestCfg,
-			query: args.TracejsonQuery,
-			args:  args,
+			req:              req,
+			cfg:              requestCfg,
+			query:            wireQuery,
+			args:             args,
+			startTime:        startTime,
+			endTime:          endTime,
+			guardrailVerdict: verdict,
 		})
 		if err != nil {
 			if isTraceUpstreamError(err) {
@@ -124,25 +141,28 @@ func conditionReferencesTraceID(value any) bool {
 	return false
 }
 
+// traceJSONQueryInput is a validated get_traces call: request, region-resolved
+// config, the regexp-escaped pipeline sent upstream, args, resolved window and
+// the guardrail verdict whose hints the result carries.
 type traceJSONQueryInput struct {
-	req   *mcp.CallToolRequest
-	cfg   models.Config
-	query any
-	args  GetTracesArgs
+	req              *mcp.CallToolRequest
+	cfg              models.Config
+	query            any
+	args             GetTracesArgs
+	startTime        int64
+	endTime          int64
+	guardrailVerdict guardrail.Verdict
 }
 
 func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJSONQueryInput) (*mcp.CallToolResult, error) {
-	args := input.args
-	// Determine time range from parameters
-	startTime, endTime, err := parseTimeRangeFromArgs(args)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse time range: %v", err)
-	}
+	args, startTime, endTime := input.args, input.startTime, input.endTime
 
-	result, err := fetchTraceJSONQuery(ctx, client, input.cfg, input.query, startTime, endTime, args)
+	result, env, err := fetchTraceJSONQuery(ctx, client, input.cfg, input.query, startTime, endTime, args)
 	if err != nil {
 		return nil, err
 	}
+	input.guardrailVerdict.AddHints(&env)
+	addGetTracesHints(input.cfg, args, result, &env)
 	effectiveLimit := effectiveGetTracesLimit(input.cfg, args.Limit)
 	maxLimit := configuredMaxGetTracesEntries(input.cfg)
 	if selectLimit, ok := finalSelectLimit(args.TracejsonQuery); ok {
@@ -164,21 +184,21 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 	projectTraceTimes(input.req, result)
 
 	linker := traceResultLinker{builder: deeplink.NewBuilderForConfig(input.cfg), startMs: startTime, endMs: endTime}
-	traceLinks, singleTraceID := linker.resultLinks(input.query, result)
+	traceLinks, singleTraceID := linker.resultLinks(args.TracejsonQuery, result)
 	if len(traceLinks) > 0 {
 		result["trace_links"] = traceLinks
 	}
-	dashboardURL := linker.builder.BuildTracesLink(startTime, endTime, input.query, singleTraceID, "")
+	// Compact JSON normally; only an oversized payload goes through the
+	// envelope-aware trimmer, which records what it cut.
+	text := formatJSON(result)
+	if len(text) > utils.MaxResultTextBytes {
+		text = utils.FormatQueryResponse(result, &env)
+	}
+	dashboardURL := linker.builder.BuildTracesLink(startTime, endTime, args.TracejsonQuery, singleTraceID, "")
 
-	// Return the result in MCP format with deep link
-	return &mcp.CallToolResult{
-		Meta: deeplink.ToMeta(dashboardURL),
-		Content: []mcp.Content{
-			&mcp.TextContent{
-				Text: formatJSON(result),
-			},
-		},
-	}, nil
+	toolResult := utils.EnvelopeToolResult(text, env)
+	toolResult.Meta = deeplink.ToMeta(dashboardURL)
+	return toolResult, nil
 }
 
 const maxTraceLinksPerResponse = 10
@@ -433,12 +453,26 @@ func addDefaultTraceWindowMetadata(result map[string]interface{}, args GetTraces
 	}
 }
 
+func addGetTracesHints(cfg models.Config, args GetTracesArgs, result map[string]interface{}, env *utils.ResultEnvelope) {
+	if maxEntries := configuredMaxGetTracesEntries(cfg); args.Limit > maxEntries {
+		env.Hint(fmt.Sprintf("limit %d exceeds the configured maximum of %d rows; at most %d were requested.", args.Limit, maxEntries, maxEntries))
+	}
+	// An empty aggregate is the answer; only an empty span search suggests a wrong field or scope.
+	if utils.PipelineHasAggregateStage(args.TracejsonQuery) || utils.PipelineHasSelectStage(args.TracejsonQuery) {
+		return
+	}
+	if items, err := extractTraceResultItems(result); err == nil && len(items) == 0 {
+		env.Hint("No spans matched. Before concluding there are none, confirm field names and values with get_trace_attributes_for_pipeline and get_trace_attribute_values, or widen the time range.")
+	}
+}
+
 // fetchTraceJSONQuery executes the trace query by resolving an
 // AdaptiveLoadingConfig (parallelism + chunk size) for the requested window,
 // splitting via utils.GetAdaptiveChunks, and fetching the chunks newest-first
 // until the effective limit is filled. An exact trace_id lookup short-
 // circuits chunking entirely (see extractExactTraceIDLookup).
-func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, startMs, endMs int64, args GetTracesArgs) (map[string]interface{}, error) {
+func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, startMs, endMs int64, args GetTracesArgs) (map[string]interface{}, utils.ResultEnvelope, error) {
+	var env utils.ResultEnvelope
 	chunkingDebug := chunkingDebugEnabled()
 	effectiveLimit := effectiveGetTracesLimit(cfg, args.Limit)
 
@@ -452,21 +486,21 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 				effectiveLimit,
 			)
 		}
-		return executeTraceJSONQuery(ctx, client, cfg, tracejsonQuery, startMs, endMs, effectiveLimit)
+		return executeTraceJSONQueryWithinLimit(ctx, client, cfg, tracejsonQuery, startMs, endMs, effectiveLimit)
 	}
 
 	// Chunking changes aggregate results and turns select's global top-N into
-	// per-chunk top-N, so both pipeline shapes must run over the full window.
+	// per-chunk top-N, so both pipeline shapes run over the full window.
 	if utils.PipelineHasAggregateStage(args.TracejsonQuery) || utils.PipelineHasSelectStage(args.TracejsonQuery) {
 		if chunkingDebug {
 			log.Printf(
-				"[chunking] get_traces aggregate or select stage detected, using single request start_ms=%d end_ms=%d effective_limit=%d",
+				"[chunking] get_traces aggregate stage detected, using single request start_ms=%d end_ms=%d effective_limit=%d",
 				startMs,
 				endMs,
 				effectiveLimit,
 			)
 		}
-		return executeTraceJSONQuery(ctx, client, cfg, tracejsonQuery, startMs, endMs, effectiveLimit)
+		return executeTraceJSONQueryWithinLimit(ctx, client, cfg, tracejsonQuery, startMs, endMs, effectiveLimit)
 	}
 
 	// Trace pipelines never reference the Body field, so HasExpensiveBodyParsing
@@ -489,7 +523,7 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 		if chunkingDebug {
 			log.Printf("[chunking] get_traces produced no chunks start_ms=%d end_ms=%d limit=%d", startMs, endMs, args.Limit)
 		}
-		return emptyTracesResponse(), nil
+		return emptyTracesResponse(), env, nil
 	}
 
 	if chunkingDebug {
@@ -511,6 +545,8 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 	var (
 		baseResponse map[string]interface{}
 		mergedItems  = make([]json.RawMessage, 0)
+		matched      int
+		completed    int
 		remaining    = effectiveLimit
 		// partialErr carries chunk context (e.g. "chunk 3/6 failed: ...") and
 		// is used both for the all-chunks-failed hard error and for the
@@ -528,7 +564,7 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 	inFlight := make([]chan utils.ChunkResult[map[string]interface{}], 0, adaptiveCfg.MaxParallelChunks)
 	next := 0
 	startNextChunk := func() {
-		idx, chunk, limit := next, chunks[next], remaining
+		idx, chunk, limit := next, chunks[next], remaining+1
 		done := make(chan utils.ChunkResult[map[string]interface{}], 1)
 		go func() {
 			chunkCtx, cancelChunk := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
@@ -568,6 +604,7 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 			}
 		}
 		chunkNum := r.Index + 1
+		completed = chunkNum
 
 		if r.Err != nil {
 			slog.Error("chunked trace query failed",
@@ -604,6 +641,7 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 		if baseResponse == nil {
 			baseResponse = r.Value
 		}
+		matched += len(items)
 
 		kept := min(len(items), remaining)
 		mergedItems = append(mergedItems, items[:kept]...)
@@ -622,19 +660,24 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 
 	if baseResponse == nil {
 		if partialErr != nil {
-			return nil, partialErr
+			return nil, env, partialErr
 		}
-		return emptyTracesResponse(), nil
+		return emptyTracesResponse(), env, nil
 	}
 
 	data, ok := baseResponse["data"].(map[string]interface{})
 	if !ok {
-		return nil, fmt.Errorf("traces API response missing data object")
+		return nil, env, fmt.Errorf("traces API response missing data object")
 	}
 	data["result"] = mergedItems
 
 	if partialErr != nil {
-		return nil, fmt.Errorf("%w (window start_ms=%d end_ms=%d)", partialErr, startMs, endMs)
+		return nil, env, fmt.Errorf("%w (window start_ms=%d end_ms=%d)", partialErr, startMs, endMs)
+	}
+	if matched > effectiveLimit {
+		env.Truncate(effectiveLimit)
+	} else if completed < len(chunks) {
+		env.Skip(fmt.Sprintf("%d older trace chunks after reaching limit", len(chunks)-completed))
 	}
 	if chunkingDebug {
 		log.Printf(
@@ -643,12 +686,28 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 		)
 	}
 
-	return baseResponse, nil
+	return baseResponse, env, nil
+}
+
+// executeTraceJSONQueryWithinLimit runs one unchunked request for limit+1 rows
+// and trims to limit, recording in the envelope whether more matched.
+func executeTraceJSONQueryWithinLimit(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, startMs, endMs int64, limit int) (map[string]interface{}, utils.ResultEnvelope, error) {
+	var env utils.ResultEnvelope
+	result, err := executeTraceJSONQuery(ctx, client, cfg, tracejsonQuery, startMs, endMs, limit+1)
+	if err != nil {
+		return nil, env, err
+	}
+	items, err := extractTraceResultItems(result)
+	if err == nil && len(items) > limit {
+		result["data"].(map[string]interface{})["result"] = items[:limit]
+		env.Truncate(limit)
+	}
+	return result, env, nil
 }
 
 // executeTraceJSONQuery performs a single API call for a given time window.
 func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, startMs, endMs int64, limit int) (map[string]interface{}, error) {
-	resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, escapeTraceRegexpBackslashes(tracejsonQuery), startMs, endMs, limit)
+	resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, tracejsonQuery, startMs, endMs, limit)
 	if err != nil {
 		var transportErr *utils.HTTPTransportError
 		if errors.As(err, &transportErr) {

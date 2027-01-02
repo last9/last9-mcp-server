@@ -13,6 +13,7 @@ import (
 	"time"
 
 	apilogs "last9-mcp/internal/last9api/logs"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -336,6 +337,7 @@ func TestBoundServiceLogsRawResultMatchesLegacy(t *testing.T) {
 				limited.RawLimit = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
 				limited.Hint = withUnfilteredServiceLogsHint(rawLimitHint(n, count, 400), GetServiceLogsArgs{ResponseMode: logResponseModeRaw})
 				limited.coverageStatus = "partial"
+				limited.envelope.Trim(count-n, maxRawResultBytes)
 				projected := refServiceLogsMetadataMap(t, &limited)
 				rows, metadata := projectEntries(tc.req, limited.Logs)
 				projected["rows"] = rows
@@ -350,7 +352,9 @@ func TestBoundServiceLogsRawResultMatchesLegacy(t *testing.T) {
 				if coverage := serviceLogsCoverage(&limited, query, bounds); coverage != nil {
 					limitedMeta["last9/coverage"] = coverage
 				}
-				return &mcp.CallToolResult{Meta: limitedMeta, Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}, nil
+				limitedResult := utils.EnvelopeToolResult(string(encoded), limited.envelope)
+				limitedResult.Meta = limitedMeta
+				return limitedResult, nil
 			})
 			if err != nil {
 				t.Fatal(err)

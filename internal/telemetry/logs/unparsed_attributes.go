@@ -53,6 +53,7 @@ type unparsedAttributeCheck struct {
 	stages         []map[string]interface{}
 	startMs, endMs int64
 	index          string
+	admission      *scanAdmission
 }
 
 type unparsedAttributeQuery struct {
@@ -133,7 +134,7 @@ func (c *attributeDiscoveryCache) checkWindow(ctx context.Context, query unparse
 	if query.index != "" {
 		queryParams.Set("index", query.index)
 	}
-	attributes, _, err := discoverLogAttributes(ctx, query.client, query.cfg, attributeDiscoveryScope(query.service), startSec, endSec, query.index, queryParams)
+	attributes, _, err := discoverLogAttributes(ctx, query.client, query.cfg, attributeDiscoveryScope(query.service), startSec, endSec, query.index, queryParams, query.admission)
 	if err != nil {
 		return nil
 	}
