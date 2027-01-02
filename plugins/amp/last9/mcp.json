@@ -9,6 +9,7 @@
       "create_kpi",
       "describe_alert_chart",
       "did_you_mean",
+      "explain_alert",
       "get_alert_config",
       "get_alert_evidence",
       "get_alert_groups",

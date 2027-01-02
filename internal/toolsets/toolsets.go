@@ -87,6 +87,7 @@ var named = map[string][]string{
 		"create_alert_from_chart",
 		"get_alert_rule_state",
 		"get_alert_evidence",
+		"explain_alert",
 		"get_change_events",
 		"analyze_change_impact",
 		"get_notification_channels",
@@ -184,6 +185,7 @@ var investigateExtras = []string{
 	"get_entity_kpis",
 	"get_alert_coverage",
 	"get_alert_evidence",
+	"explain_alert",
 }
 
 // ValidNames returns sorted valid toolset tokens for error messages.

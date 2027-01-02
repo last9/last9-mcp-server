@@ -171,6 +171,9 @@ var DescribeAlertChartDescription string
 //go:embed descriptions/get_alert_evidence.md
 var GetAlertEvidenceDescription string
 
+//go:embed descriptions/explain_alert.md
+var ExplainAlertDescription string
+
 //go:embed descriptions/create_alert_from_chart.md
 var CreateAlertFromChartDescription string
 

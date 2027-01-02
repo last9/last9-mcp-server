@@ -20,8 +20,8 @@ const defaultDescriptionBudget = 2500
 
 const (
 	defaultServedSizeBudget     = 5600
-	catalogSubtotalSizeBudget   = 186800
-	serializedCatalogSizeBudget = 225200
+	catalogSubtotalSizeBudget   = 188500
+	serializedCatalogSizeBudget = 227200
 )
 
 // descriptionBudgetOverrides lists the tools allowed past the default, each
@@ -49,7 +49,7 @@ var toolNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 var toolNameVerbs = []string{
 	"get", "list", "create", "update", "patch", "delete", "add", "validate", "search",
-	"describe", "recommend", "acknowledge", "reassign", "mute", "attach", "detach", "analyze", "send", "preview", "set", "run",
+	"describe", "recommend", "acknowledge", "reassign", "mute", "attach", "detach", "analyze", "send", "preview", "set", "run", "explain",
 }
 
 // toolNamespaces prefix a verb-first name with the product it reads.
