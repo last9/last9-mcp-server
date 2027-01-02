@@ -174,6 +174,51 @@ func TestSanitizeTraceJSONQuery_RejectsMalformedAggregateMapKeys(t *testing.T) {
 	}
 }
 
+// implicitOperandForms are numeric aggregates written without their field operand.
+var implicitOperandForms = []struct {
+	op   string
+	args []interface{}
+}{
+	{"$sum", nil}, {"$avg", nil}, {"$min", nil}, {"$max", nil}, {"$median", nil},
+	{"$stddev", nil}, {"$variance", nil},
+	{"$quantile", []interface{}{0.9}}, {"$quantile_exact", []interface{}{0.95}}, {"$apdex_score", []interface{}{0.5}},
+}
+
+func TestSanitizeTraceJSONQueryDefaultsMissingOperandToPreviousResult(t *testing.T) {
+	stages := func(producerType, alias string, consumerType string, fn map[string]interface{}) []map[string]interface{} {
+		producer := winStage(fn1("$count"), alias)
+		if producerType == "aggregate" {
+			producer = aggStage(fn1("$count"), alias)
+		}
+		consumer := winStage(fn, "v")
+		if consumerType == "aggregate" {
+			consumer = aggStage(fn, "v")
+		}
+		return []map[string]interface{}{producer, consumer}
+	}
+	for _, form := range implicitOperandForms {
+		for _, producerType := range []string{"aggregate", "window"} {
+			for _, consumerType := range []string{"aggregate", "window"} {
+				t.Run(form.op+"/"+producerType+"/"+consumerType, func(t *testing.T) {
+					fn := fn1(form.op, form.args...)
+					if err := SanitizeTraceJSONQuery(stages(producerType, "__result__", consumerType, fn)); err != nil {
+						t.Fatalf("implicit operand rejected: %v", err)
+					}
+					args := fn[form.op].([]interface{})
+					if len(args) != len(form.args)+1 || args[len(args)-1] != "__result__" {
+						t.Errorf("args = %#v, want __result__ appended", args)
+					}
+
+					// Without a preceding __result__ the operand stays required.
+					if err := SanitizeTraceJSONQuery(stages(producerType, "n", consumerType, fn1(form.op, form.args...))); err == nil {
+						t.Error("missing operand without a preceding __result__ was accepted")
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestSanitizeTraceJSONQueryDefaultsQuantileExactToPreviousResult(t *testing.T) {
 	for _, operator := range []string{"$quantile_exact"} {
 		t.Run(operator, func(t *testing.T) {
@@ -625,24 +670,28 @@ func TestSanitizeTraceJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
 		}
 	}
 
-	// A one-argument $quantile_exact reads the implicit __result__ group-by output.
+	// Numeric aggregates without a field read the implicit __result__ group-by output.
 	for _, producerType := range []string{"aggregate", "window"} {
 		for kind, consumer := range consumers {
 			for sourceName, source := range numericSources {
-				stages := append(source(producerType, "__result__"), consumer(fn1("$quantile_exact", 0.95), "v"))
-				if err := SanitizeTraceJSONQuery(stages); err != nil {
-					t.Errorf("%s grouped by %s as __result__, %s $quantile_exact: %v", sourceName, producerType, kind, err)
+				for _, form := range implicitOperandForms {
+					stages := append(source(producerType, "__result__"), consumer(fn1(form.op, form.args...), "v"))
+					if err := SanitizeTraceJSONQuery(stages); err != nil {
+						t.Errorf("%s grouped by %s as __result__, %s %s: %v", sourceName, producerType, kind, form.op, err)
+					}
 				}
 			}
 			for sourceName, source := range stringSources {
-				stages := append(source(producerType, "__result__"), consumer(fn1("$quantile_exact", 0.95), "v"))
-				path := fmt.Sprintf("tracejson_query[%d].function.$quantile_exact[1]", len(stages)-1)
-				if kind == "aggregate" {
-					path = fmt.Sprintf("tracejson_query[%d].aggregates[0].function.$quantile_exact[1]", len(stages)-1)
+				for _, form := range implicitOperandForms {
+					stages := append(source(producerType, "__result__"), consumer(fn1(form.op, form.args...), "v"))
+					path := fmt.Sprintf("tracejson_query[%d].function.%s[%d]", len(stages)-1, form.op, len(form.args))
+					if kind == "aggregate" {
+						path = fmt.Sprintf("tracejson_query[%d].aggregates[0].function.%s[%d]", len(stages)-1, form.op, len(form.args))
+					}
+					t.Run(sourceName+"/"+producerType+"/__result__/"+kind+"/"+form.op, func(t *testing.T) {
+						requireTraceInvalidField(t, SanitizeTraceJSONQuery(stages), fieldError{path, "numeric"})
+					})
 				}
-				t.Run(sourceName+"/"+producerType+"/__result__/"+kind+"/quantile_exact", func(t *testing.T) {
-					requireTraceInvalidField(t, SanitizeTraceJSONQuery(stages), fieldError{path, "numeric"})
-				})
 			}
 		}
 	}

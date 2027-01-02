@@ -180,6 +180,54 @@ func TestPrepareLogJSONQueryRejectsMalformedAggregateMapKeys(t *testing.T) {
 	}
 }
 
+// implicitOperandForms are numeric aggregates written without their field operand.
+var implicitOperandForms = []struct {
+	op   string
+	args []interface{}
+}{
+	{"$sum", nil}, {"$avg", nil}, {"$min", nil}, {"$max", nil}, {"$median", nil},
+	{"$stddev", nil}, {"$variance", nil},
+	{"$quantile", []interface{}{0.9}}, {"$quantile_exact", []interface{}{0.95}}, {"$apdex_score", []interface{}{0.5}},
+}
+
+func TestPrepareLogJSONQueryDefaultsMissingOperandToPreviousResult(t *testing.T) {
+	consumers := map[string]func(map[string]interface{}, string) map[string]interface{}{
+		"aggregate": aggregateStage,
+		"window":    windowStage,
+	}
+	producers := map[string]func(map[string]interface{}, string) map[string]interface{}{
+		"aggregate": aggregateStage,
+		"window":    windowStage,
+	}
+	for _, form := range implicitOperandForms {
+		for producerName, producer := range producers {
+			for consumerName, consumer := range consumers {
+				t.Run(form.op+"/"+producerName+"/"+consumerName, func(t *testing.T) {
+					stages := []map[string]interface{}{producer(fn1("$count"), "__result__"), consumer(fn1(form.op, form.args...), "v")}
+					result, err := prepareLogJSONQuery(stages, "logjson_query")
+					if err != nil {
+						t.Fatalf("implicit operand rejected: %v", err)
+					}
+					function := result[1]["function"]
+					if consumerName == "aggregate" {
+						function = result[1]["aggregates"].([]interface{})[0].(map[string]interface{})["function"]
+					}
+					args := function.(map[string]interface{})[form.op].([]interface{})
+					if len(args) != len(form.args)+1 || args[len(args)-1] != "__result__" {
+						t.Errorf("args = %#v, want __result__ appended", args)
+					}
+
+					// Without a preceding __result__ the operand stays required.
+					missing := []map[string]interface{}{producer(fn1("$count"), "n"), consumer(fn1(form.op, form.args...), "v")}
+					if _, err := prepareLogJSONQuery(missing, "logjson_query"); err == nil {
+						t.Error("missing operand without a preceding __result__ was accepted")
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestPrepareLogJSONQueryDefaultsQuantileExactToPreviousResult(t *testing.T) {
 	for _, operator := range []string{"$quantile_exact", "$quantile_exact_over_time"} {
 		t.Run(operator, func(t *testing.T) {
@@ -491,25 +539,29 @@ func TestPrepareLogJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
 		}
 	}
 
-	// A one-argument $quantile_exact reads the implicit __result__ group-by output.
+	// Numeric aggregates without a field read the implicit __result__ group-by output.
 	for _, producerType := range []string{"aggregate", "window"} {
 		for kind, consumer := range consumers {
 			for sourceName, source := range numericSources {
-				stages := append(source(producerType, "__result__"), consumer(fn1("$quantile_exact", 0.95), "v"))
-				if _, err := prepareLogJSONQuery(stages, "logjson_query"); err != nil {
-					t.Errorf("%s grouped by %s as __result__, %s $quantile_exact: %v", sourceName, producerType, kind, err)
+				for _, form := range implicitOperandForms {
+					stages := append(source(producerType, "__result__"), consumer(fn1(form.op, form.args...), "v"))
+					if _, err := prepareLogJSONQuery(stages, "logjson_query"); err != nil {
+						t.Errorf("%s grouped by %s as __result__, %s %s: %v", sourceName, producerType, kind, form.op, err)
+					}
 				}
 			}
 			for sourceName, source := range stringSources {
-				stages := append(source(producerType, "__result__"), consumer(fn1("$quantile_exact", 0.95), "v"))
-				path := fmt.Sprintf("logjson_query[%d].function.$quantile_exact[1]", len(stages)-1)
-				if kind == "aggregate" {
-					path = fmt.Sprintf("logjson_query[%d].aggregates[0].function.$quantile_exact[1]", len(stages)-1)
+				for _, form := range implicitOperandForms {
+					stages := append(source(producerType, "__result__"), consumer(fn1(form.op, form.args...), "v"))
+					path := fmt.Sprintf("logjson_query[%d].function.%s[%d]", len(stages)-1, form.op, len(form.args))
+					if kind == "aggregate" {
+						path = fmt.Sprintf("logjson_query[%d].aggregates[0].function.%s[%d]", len(stages)-1, form.op, len(form.args))
+					}
+					t.Run(sourceName+"/"+producerType+"/__result__/"+kind+"/"+form.op, func(t *testing.T) {
+						_, err := prepareLogJSONQuery(stages, "logjson_query")
+						requireInvalidField(t, err, fieldError{path, "string"})
+					})
 				}
-				t.Run(sourceName+"/"+producerType+"/__result__/"+kind+"/quantile_exact", func(t *testing.T) {
-					_, err := prepareLogJSONQuery(stages, "logjson_query")
-					requireInvalidField(t, err, fieldError{path, "string"})
-				})
 			}
 		}
 	}
